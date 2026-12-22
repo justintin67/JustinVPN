@@ -1,0 +1,10 @@
+* text=auto
+*.kt text eol=lf
+*.kts text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.svg text eol=lf
+*.json text eol=lf
+*.webp binary
+*.png binary
+/routing/** text eol=lf

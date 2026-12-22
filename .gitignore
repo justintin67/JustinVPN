@@ -1,0 +1,26 @@
+# Local configuration and signing material
+local.properties
+gradle-local.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.apk
+*.aab
+*.aar
+*.so
+*.dat
+release.json
+google-services.json
+.gradle/
+.idea/
+**/build/
+__pycache__/
