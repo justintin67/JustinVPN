@@ -73,6 +73,22 @@ internal class TunnelDiagnosticsSession(
         maxOf(measureHttps(XrayConnectivityProbe.PRIMARY_HOST), fallback.await()).also { requireCurrent() }
     }
 
+    /** Runtime liveness only. latency() and the startup gate retain their strict criteria. */
+    suspend fun reachableEndpoints(): Int = coroutineScope {
+        requireCurrent()
+        suspend fun checkHost(host: String): Int = try {
+            measureHttps(host)
+            1
+        } catch (failure: IOException) {
+            requireCurrent()
+            0
+        }
+        val second = async { checkHost(XrayConnectivityProbe.FALLBACK_HOST) }
+        val count = checkHost(XrayConnectivityProbe.PRIMARY_HOST) + second.await()
+        requireCurrent()
+        count
+    }
+
     private suspend fun measureHttps(host: String): Long {
         val started = System.nanoTime()
         return request(Request.Builder().url("https://$host/generate_204").build(), 8_000) { response ->

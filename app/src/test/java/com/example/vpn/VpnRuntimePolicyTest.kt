@@ -10,6 +10,8 @@ class VpnRuntimePolicyTest {
         gate.pause(setOf("wifi-a"))
         repeat(10) { assertFalse(gate.update(setOf("wifi-a"))) }
         assertFalse(gate.update(emptySet()))
+        assertFalse(gate.update(setOf("wifi-a")))
+        gate.lost("wifi-a")
         assertTrue(gate.update(setOf("wifi-a")))
     }
     @Test fun switchingWifiRearmsWithoutDependingOnSsidOrLocationPermission() {
@@ -28,6 +30,8 @@ class VpnRuntimePolicyTest {
         assertFalse(gate.update(setOf("wifi-a"), emptySet()))
         assertFalse(gate.update(setOf("wifi-a"), setOf("wifi-a")))
         assertFalse(gate.update(emptySet(), emptySet()))
+        assertFalse(gate.update(setOf("wifi-a")))
+        gate.lost("wifi-a")
         assertTrue(gate.update(setOf("wifi-a"), setOf("wifi-a")))
     }
     @Test fun retriesBackOffAndResetAfterVerifiedConnection() {
@@ -97,4 +101,59 @@ class VpnRuntimePolicyTest {
         }
     }
 
+
+    @Test fun initialManualOrSmartFailureNeverBecomesOrdinaryRecovery() {
+        for (setting in listOf(false, true)) {
+            val r = RecoverySession()
+            r.beginInitial()
+            assertFalse(r.waitForRetry(100, setting, false))
+            assertFalse(r.claim(1000, setting, false))
+            assertFalse(r.beginRestored(false, false))
+        }
+    }
+
+    @Test fun verifiedRecoveryHasFiniteBudgetAndCanBeCancelledInBackoff() {
+        val r = RecoverySession()
+        r.beginInitial(); r.verified()
+        assertTrue(r.waitForRetry(1000, true, false))
+        assertEquals(HomeAction.STOP, homeAction(com.example.data.model.ConnectionStatus.DISCONNECTED, true, false))
+        repeat(RecoverySession.MAX_RETRIES) { i -> assertTrue(r.claim(1001L + i, true, false)) }
+        assertFalse(r.waitForRetry(2000, true, false))
+        r.verified()
+        assertTrue(r.waitForRetry(2000, true, false))
+        r.stop()
+        assertFalse(r.claim(3000, true, false))
+        assertFalse(r.waitForRetry(4000, true, false))
+    }
+
+    @Test fun noNetworkDeadlineAndSettingOffRemainTerminal() {
+        val r = RecoverySession()
+        assertTrue(r.beginRestored(false, true))
+        assertTrue(r.waitForRetry(1000, true, false))
+        assertTrue(r.allowed(1000 + RecoverySession.MAX_WAIT_MS - 1, true, false))
+        assertFalse(r.allowed(1000 + RecoverySession.MAX_WAIT_MS, true, false))
+        assertFalse(r.allowed(1001, false, false))
+        r.stop()
+        assertFalse(r.beginRestored(false, false))
+    }
+
+    @Test fun systemPolicyDoesNotGrantUnverifiedOrdinaryRecovery() {
+        val r = RecoverySession()
+        assertTrue(r.beginRestored(true, false))
+        repeat(20) { assertTrue(r.claim(it * 300_000L, false, true)) }
+        assertFalse(r.waitForRetry(8_000_000, true, false))
+        r.stop()
+        assertFalse(r.claim(9_000_000, false, true))
+    }
+
+    @Test fun delayedResolutionCannotReviveStoppedOrOldNetworkGeneration() {
+        for (wifi in listOf(false, true)) {
+            val ticket = RecoveryTicket(8, wifi, 2)
+            assertTrue(ticket.current(8, 2, false, false))
+            assertFalse(ticket.current(9, 2, false, false))
+            assertFalse(ticket.current(8, 3, false, false))
+            assertFalse(ticket.current(8, 2, true, false))
+            assertFalse(ticket.current(8, 2, false, true))
+        }
+    }
 }

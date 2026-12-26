@@ -34,7 +34,6 @@ class CoreCallbackHandler(
 
     override fun onEmitStatus(status: Long, message: String?): Long {
         // Native text is untrusted and may include configuration/credentials.
-        Log.d(TAG, "Xray status code: $status")
         onStatusChange(status)
         return 0
     }

@@ -9,11 +9,13 @@ class SubscriptionParseResult(
     val profiles: List<VlessRealityProfile>,
     val issues: List<SubscriptionIssue> = emptyList(),
     val unsupportedCount: Int = 0,
-    internal val unsupportedReasons: Map<String, Int> = emptyMap()
+    internal val unsupportedReasons: Map<String, Int> = emptyMap(),
+    internal val confirmedOrigin: Boolean = false,
+    internal val incompleteManaged: Boolean = false
 ) {
     // An unsupported protocol is an intentional filter; rejected settings of a
     // supported protocol can be a partial/forward-version response, not a deletion.
-    val isComplete: Boolean get() = issues.isEmpty() && unsupportedReasons.keys.none {
+    val isComplete: Boolean get() = !incompleteManaged && issues.isEmpty() && unsupportedReasons.keys.none {
         it in setOf("XHTTP_OPTIONS", "XHTTP_MODE", "XHTTP_PADDING", "VLESS_ENCRYPTION", "TLS_POLICY")
     }
 

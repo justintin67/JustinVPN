@@ -59,7 +59,7 @@ internal class LatencyProbeService : Service() {
         val imported = message.data.getBoolean(IMPORTED)
         val watchdogMs = remaining - minOf(200L, remaining / 5)
         val watchdog = Runnable {
-            Log.w(ConnectionLatency.TAG, "scan=$scan node=$index phase=worker-deadline")
+            Log.w(ConnectionLatency.TAG, "Probe deadline exceeded")
             active?.second?.cancel()
             // Coroutines cannot interrupt native startLoop/stopLoop. Restart only this worker.
             if (isLatencyProcess()) Process.killProcess(Process.myPid())

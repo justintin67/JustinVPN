@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class JustinAccessContinuityTest {
+    @Test fun offlineStatusDoesNotGrantTimeOrSurviveAConfirmedRefresh() {
+        val lost = confirmed().afterVerificationFailure(offline = true)
+        assertTrue(lost.verificationOffline)
+        assertTrue(lost.permits(120_000L))
+        assertFalse(lost.permits(180_000L))
+        assertFalse(lost.afterTimeUpdate(240_000L, false).permits(240_000L))
+        assertFalse(lost.afterTimeUpdate(1_000L, true).verificationPending)
+        assertFalse(confirmed().verificationOffline)
+        assertFalse(JustinAccess().afterVerificationFailure(true).permits(1L))
+    }
+
     private val device = "a".repeat(32)
     private fun confirmed() = JustinAccess(
         deviceId = device, expiry = 1_800_000_000L, plan = "trial",

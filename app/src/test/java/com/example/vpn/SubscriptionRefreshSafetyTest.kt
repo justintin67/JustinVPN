@@ -128,4 +128,71 @@ class SubscriptionRefreshSafetyTest {
     @Test fun missingSecurityCannotTurnBrokenEntryIntoConfirmedRemoval() {
         assertFalse(parse("$valid\n${valid.replace("security=reality&", "")}").isComplete)
     }
+
+    @Test fun grpcAndXhttpSiblingsRemainSelectableAfterReordering() {
+        val g = profile(443).copy(transport = "grpc", grpcServiceName = "one")
+        val x = profile(443).copy(transport = "xhttp", xhttpPath = "/one")
+        val variants = listOf(g, g.copy(grpcServiceName = "two"), g.copy(grpcAuthority = "alt.invalid"),
+            g.copy(grpcMultiMode = true), x, x.copy(xhttpPath = "/two"), x.copy(xhttpHost = "alt.invalid"),
+            x.copy(xhttpMode = "stream-up"), x.copy(serverName = "other.invalid"))
+        val policy = SubscriptionRefreshPolicy
+        val out = policy.reconcile(emptyList(), SubscriptionParseResult(variants + g + x.copy(label = "renamed")))
+        assertEquals(variants, out)
+        assertEquals(variants.size, variants.map(policy::selectionKey).distinct().size)
+        for (p in variants) assertEquals(p, policy.resolve(out.reversed(), policy.choiceKey(p)))
+    }
+
+    @Test fun legacySelectionRequiresExactlyOneMatch() {
+        val a = profile(443).copy(transport = "grpc", grpcServiceName = "a")
+        val b = a.copy(grpcServiceName = "b")
+        val old = SmartConnectProfileKey.hashFields(listOf(a.uuid, a.address, "443", "grpc"))
+        assertEquals(a, SubscriptionRefreshPolicy.resolve(listOf(a), old))
+        assertNull(SubscriptionRefreshPolicy.resolve(listOf(b, a), old))
+        assertNull(SubscriptionRefreshPolicy.resolve(listOf(b), SubscriptionRefreshPolicy.choiceKey(a)))
+    }
+
+    @Test fun rotationAndPartialDocumentsKeepUnrelatedRoutes() {
+        val a = profile(443).copy(transport = "xhttp", xhttpPath = "/a")
+        val b = a.copy(xhttpPath = "/b")
+        val changed = a.copy(publicKey = "rotated", shortId = "abcd12", label = "renamed")
+        val policy = SubscriptionRefreshPolicy
+        val issues = listOf(SubscriptionIssue(2, SubscriptionIssue.Reason.INVALID_LINE))
+        val partial = policy.reconcile(listOf(a,b), SubscriptionParseResult(listOf(changed), issues))
+        assertEquals(listOf(changed,b), partial)
+        assertEquals(changed, policy.resolve(partial, policy.choiceKey(a)))
+        assertEquals(listOf(changed), policy.reconcile(partial, SubscriptionParseResult(listOf(changed))))
+        val siblings = policy.reconcile(emptyList(), SubscriptionParseResult(listOf(a,changed)))
+        assertEquals(2, siblings.size)
+        assertEquals(a, policy.resolve(siblings, policy.choiceKey(a)))
+        assertNull(policy.resolve(siblings, policy.choiceKey(a.copy(publicKey = "obsolete"))))
+        assertEquals(siblings, policy.reconcile(siblings, SubscriptionParseResult(listOf(a), issues)))
+    }
+
+    @Test fun wifiDoesNotRecoverManualOnlyTargets() {
+        val a = profile(443)
+        val cdn = a.copy(label = "JustinVPN CDN")
+        val pick = VpnResumeSelection(ConnectionTarget(profileKey = SubscriptionRefreshPolicy.choiceKey(a)), false)
+        val restored = VpnResumeSelection.decode(pick.encode())
+        assertEquals(listOf(a), restored.eligibleProfiles(listOf(profile(9443), a), true))
+        assertTrue(restored.eligibleProfiles(listOf(profile(9443)), true).isEmpty())
+        assertTrue(restored.eligibleProfiles(listOf(cdn), true).isEmpty())
+        assertEquals(listOf(cdn), restored.eligibleProfiles(listOf(cdn), false))
+        assertFalse(pick.copy(target = pick.target.copy(addressCatalog = true)).allowsWifi())
+        val auto = VpnResumeSelection(ConnectionTarget(), true)
+        assertEquals(listOf(a), auto.eligibleProfiles(listOf(cdn,a), true))
+    }
+
+    @Test fun measuredStartupBeatsHistoryButNotCooldown() {
+        val a = profile(443)
+        val b = profile(8443)
+        val ka = SmartConnectProfileKey.of(a)
+        val kb = SmartConnectProfileKey.of(b)
+        fun first(start: Boolean, cooling: Set<String> = emptySet()) =
+            SmartConnectAttemptQueue(listOf(a,b), reliabilityScores = mapOf(ka to 10),
+                measuredDelays = mapOf(ka to 400L, kb to 45L), preferLowestDelay = start,
+                coolingDownKeys = cooling).nextCandidate()
+        assertEquals(b, first(true))
+        assertEquals(a, first(true, setOf(kb)))
+        assertEquals(a, first(false))
+    }
 }

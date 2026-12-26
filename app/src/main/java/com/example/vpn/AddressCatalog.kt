@@ -47,7 +47,7 @@ internal object AddressCatalog {
 
     fun supports(profile: VlessRealityProfile): Boolean =
         profile.protocol == OutboundProtocol.VLESS && profile.serverName.isNotBlank() &&
-            VlessProfileValidator.isValid(profile) && !SmartConnectProfileOrder.isCdnProfile(profile)
+            VlessProfileValidator.isValid(profile) && !SmartConnectProfileOrder.manualOnly(profile)
 
     fun publicKeyPem(key: ECPublicKey): String {
         val encoded = Base64.getMimeEncoder(64, byteArrayOf(10)).encodeToString(key.encoded)

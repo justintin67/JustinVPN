@@ -52,34 +52,90 @@ fun TvVpnRoot(
     val startup by viewModel.startupConnection.collectAsStateWithLifecycle()
     var page by rememberSaveable { mutableStateOf("home") }
     var picker by rememberSaveable { mutableStateOf(false) }
-    var pending by remember { mutableStateOf<ConnectionTarget?>(null) }
-    var wifiConsent by remember { mutableStateOf(false) }
-    val busy = state.status != ConnectionStatus.DISCONNECTED
+    var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    var consentGranted by rememberSaveable { mutableStateOf(false) }
+    val waiting by SimpleVpnService.waiting.collectAsStateWithLifecycle()
+    val access by JustinAccount.access.collectAsStateWithLifecycle()
+    fun rememberAction(target: ConnectionTarget, wifi: Boolean) {
+        consentGranted = false
+        pending = PendingConsent(target, wifi, false, target.profileKey == null,
+            VpnRuntimeSettings.revision(context),
+            JustinAccount.binding().takeIf { target.sourceId == JUSTIN_SOURCE_ID }).encode()
+    }
+    val busy = waiting || state.status != ConnectionStatus.DISCONNECTED
     val focus = remember { FocusRequester() }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val target = pending
-        pending = null
-        if (result.resultCode == Activity.RESULT_OK && target != null) {
-            if (wifiConsent) viewModel.setAutoWifi(context, true, target, false)
-            else viewModel.startConnection(context, target, forceSmart = target.profileKey == null)
+        if (result.resultCode == Activity.RESULT_OK && pending != null) consentGranted = true
+        else {
+            pending = null
+            consentGranted = false
+            viewModel.cancelStartup()
+            SimpleVpnService.automationFailure(context, "VPN_PERMISSION", false)
         }
-        wifiConsent = false
     }
-    fun connect(target: ConnectionTarget) {
-        viewModel.cancelStartup()
-        if (!viewModel.hasCandidates(target)) { page = "account"; return }
-        if (busy) return // A running VPN is never silently replaced from the remote.
+    // A result may arrive before the restored process has loaded profiles.
+    LaunchedEffect(pending, consentGranted, profiles, imports, access, busy) {
+        if (!consentGranted || pending == null) return@LaunchedEffect
+        val action = PendingConsent.decode(pending)
+        if (action == null || !action.accepts(VpnService.prepare(context) == null,
+                VpnRuntimeSettings.guided(context), VpnRuntimeSettings.revision(context)) || busy) {
+            pending = null
+            consentGranted = false
+            SimpleVpnService.automationFailure(context, "VPN_PERMISSION", false)
+            return@LaunchedEffect
+        }
+        if (!viewModel.hasCandidates(action.target)) {
+            if (action.target.sourceId == JUSTIN_SOURCE_ID && !access.denied && !access.expired ||
+                action.target.sourceId != JUSTIN_SOURCE_ID && !imports.ready && imports.error == null) {
+                val expected = pending
+                delay(15_000)
+                if (pending != expected) return@LaunchedEffect
+            }
+            pending = null
+            consentGranted = false
+            SimpleVpnService.automationFailure(context, "SELECT_PROFILE_FIRST", false)
+            return@LaunchedEffect
+        }
+        pending = null
+        consentGranted = false
+        if (!action.sameSession(JustinAccount.binding())) {
+            SimpleVpnService.automationFailure(context, "VERIFY_ACCOUNT", false)
+            return@LaunchedEffect
+        }
+        if (action.wifi) viewModel.setAutoWifi(context, true, action.target, false)
+        else viewModel.startConnection(context, action.target, forceSmart = action.smart)
+    }
+    fun connect(target: ConnectionTarget, automatic: Boolean = false) {
+        if (!automatic) {
+            pending = null
+            consentGranted = false
+            viewModel.cancelStartup()
+        }
+        if (!viewModel.hasCandidates(target)) { viewModel.cancelStartup(); page = "account"; return }
+        if (busy) { viewModel.cancelStartup(); return } // A running VPN is never silently replaced from the remote.
         viewModel.selectTarget(context, target)
         val consent = VpnService.prepare(context)
         if (consent == null) viewModel.startConnection(context, target, forceSmart = target.profileKey == null)
-        else { pending = target; wifiConsent = false; permission.launch(consent) }
+        else { rememberAction(target, false); permission.launch(consent) }
     }
-    LaunchedEffect(Unit) { viewModel.loadConnectionSources(context) }
-    LaunchedEffect(profiles, imports.ready, imports.items, selected) {
-        viewModel.onProfilesReady(context, selected, false)
+    val failure by SimpleVpnService.startFailure.collectAsStateWithLifecycle()
+    failure?.let { rejected ->
+        ConnectionStartFailureDialog(rejected, { SimpleVpnService.dismissStartFailure() }) {
+            if (it.canRetry(busy, false)) connect(it.target)
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (VpnRuntimeSettings.guided(context)) viewModel.changeMode(context, false)
+        viewModel.loadConnectionSources(context)
+        if (pending != null) viewModel.cancelStartup()
+    }
+    val managedReady by viewModel.managedStartupReady.collectAsStateWithLifecycle()
+    LaunchedEffect(managedReady, profiles, imports.ready, imports.items, selected) {
+        if (pending == null && selected.profileKey == null && !selected.addressCatalog)
+            viewModel.onProfilesReady(context, selected, false)
     }
     LaunchedEffect(startup) {
-        startup?.let { target -> viewModel.consumeStartupConnection(); connect(target) }
+        startup?.let { target -> if (viewModel.consumeStartupConnection(target)) connect(target, automatic = true) }
     }
     val owner = LocalLifecycleOwner.current
     var foreground by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
@@ -134,7 +190,7 @@ fun TvVpnRoot(
                     else {
                         val consent = VpnService.prepare(context)
                         if (consent == null) viewModel.setAutoWifi(context, true, selected, false)
-                        else { pending = selected; wifiConsent = true; permission.launch(consent) }
+                        else { rememberAction(selected, true); permission.launch(consent) }
                     }
                 },
                 onToggleLaunchScan = viewModel::toggleScanOnLaunch,
@@ -150,18 +206,27 @@ fun TvVpnRoot(
                 { viewModel.setDirectDomains(context, it) }, Modifier.weight(1f),
                 routingControls = { RoutingProfileControls(viewModel) })
             else -> Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                GlassCard(Modifier.weight(1f)) {
+                GlassCard(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     Text(when (state.status) {
                         ConnectionStatus.CONNECTED -> words("Подключено", "Connected")
+                        ConnectionStatus.DISCONNECTING -> uiText(R.string.jv_disconnecting)
                         ConnectionStatus.CONNECTING -> words("Подключение…", "Connecting…")
                         else -> words("Отключено", "Disconnected")
                     }, style = MaterialTheme.typography.headlineMedium)
-                    active?.let { Text("${it.protocol} · ${it.transport.uppercase()}", style = MaterialTheme.typography.titleLarge) }
-                    TvAction(if (busy) words("Отключиться", "Disconnect") else "Smart Connect", {
-                        if (busy) { viewModel.cancelStartup(); SimpleVpnService.stopVpn(context) }
-                        else connect(selected.copy(profileKey = null, addressCatalog = false))
+                    if (state.status == ConnectionStatus.CONNECTED) Text(actualServer(active, beginner = false), style = MaterialTheme.typography.titleLarge)
+                    if (waiting) Text(words("Ожидание восстановления VPN", "Waiting to reconnect VPN"))
+                    TvAction(if (waiting || state.status == ConnectionStatus.CONNECTING) uiText(R.string.jv_cancel_connection) else if (busy) words("Отключиться", "Disconnect") else "Smart Connect", {
+                        when (homeAction(state.status, waiting, pending != null)) {
+                            HomeAction.STOP -> {
+                                pending = null; consentGranted = false
+                                viewModel.cancelStartup(); SimpleVpnService.stopVpn(context)
+                            }
+                            HomeAction.START_SMART -> connect(selected.homeSmart())
+                            HomeAction.NONE -> Unit
+                        }
                     }, Modifier.fillMaxWidth().focusRequester(focus))
                     TvAction(words("Выбрать подключение", "Choose connection"), {
+                        pending = null; consentGranted = false
                         viewModel.cancelStartup(); picker = true
                     }, Modifier.fillMaxWidth())
                 }
@@ -179,9 +244,8 @@ fun TvVpnRoot(
     if (picker) ProfileBrowserDialog(uiText(R.string.jv_connection_picker), { picker = false }) {
         val closeThen = LocalModalCloseThen.current
         ConnectionPickerScreen(viewModel, profiles, null,
-            onLegacySelect = { profile -> closeThen { if (!busy) viewModel.selectProfile(context, profile); picker = false } },
+            onChoose = { target -> closeThen { viewModel.cancelStartup(); viewModel.selectTarget(context, target); picker = false } },
             onConnect = { target, _ -> if (!busy) closeThen { picker = false; connect(target) } },
-            onStop = { closeThen { picker = false; viewModel.cancelStartup(); SimpleVpnService.stopVpn(context) } },
             onSubscribe = { closeThen { picker = false; page = "account" } },
             modifier = Modifier.weight(1f), isConnectionActive = busy, showTitle = false)
     }

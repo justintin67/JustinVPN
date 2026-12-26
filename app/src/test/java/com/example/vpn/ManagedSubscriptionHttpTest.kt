@@ -34,8 +34,8 @@ class ManagedSubscriptionHttpTest {
     @Test fun managedDownloadSendsStableIdButNoSessionCredentialOrHardwareMetadata() {
         val requests = mutableListOf<Connection>()
         val client = SubscriptionClient(openConnection = { url -> Connection(url).also(requests::add) })
-        assertEquals("synthetic-body", client.fetchManaged("https://example.invalid/sub/one", device))
-        client.fetchManaged("https://example.invalid/sub/one", device)
+        assertEquals("synthetic-body", client.fetchManaged("https://fi.example.invalid:2096/sub/one", device))
+        client.fetchManaged("https://fi.example.invalid:2096/sub/one", device)
         assertEquals(requests[0].sent["X-HWID"], requests[1].sent["X-HWID"])
         assertEquals("jv1-$device", requests[0].sent["X-HWID"])
         assertNull(requests[0].sent["Authorization"])
@@ -47,7 +47,7 @@ class ManagedSubscriptionHttpTest {
     @Test fun importedDownloadDoesNotReceiveTheManagedIdentifierEvenAfterManagedUse() {
         val requests = mutableListOf<Connection>()
         val client = SubscriptionClient(openConnection = { url -> Connection(url).also(requests::add) })
-        client.fetchManaged("https://example.invalid/sub/one", device)
+        client.fetchManaged("https://fi.example.invalid:2096/sub/one", device)
         client.fetch("https://external.example.invalid/import")
         assertNull(requests[1].sent["X-HWID"])
     }
@@ -55,8 +55,8 @@ class ManagedSubscriptionHttpTest {
     @Test fun distinctAccountDeviceGetsDistinctIdentifier() {
         val requests = mutableListOf<Connection>()
         val client = SubscriptionClient(openConnection = { url -> Connection(url).also(requests::add) })
-        client.fetchManaged("https://example.invalid/sub/one", device)
-        client.fetchManaged("https://example.invalid/sub/two", "b".repeat(32))
+        client.fetchManaged("https://fi.example.invalid:2096/sub/one", device)
+        client.fetchManaged("https://fi.example.invalid:2096/sub/two", "b".repeat(32))
         assertNotEquals(requests[0].sent["X-HWID"], requests[1].sent["X-HWID"])
     }
 
@@ -64,7 +64,7 @@ class ManagedSubscriptionHttpTest {
         var opened = false
         val client = SubscriptionClient(openConnection = { url -> opened = true; Connection(url) })
         assertThrows(IllegalArgumentException::class.java) {
-            client.fetchManaged("https://example.invalid/sub/one", "bad\r\nX-Test: value")
+            client.fetchManaged("https://fi.example.invalid:2096/sub/one", "bad\r\nX-Test: value")
         }
         assertFalse(opened)
     }
@@ -80,7 +80,7 @@ class ManagedSubscriptionHttpTest {
         for ((headers, expected) in cases) {
             val client = SubscriptionClient(openConnection = { url -> Connection(url, 404, headers) })
             val failure = assertThrows(SubscriptionHttpException::class.java) {
-                client.fetchManaged("https://example.invalid/sub/private-value", device)
+                client.fetchManaged("https://fi.example.invalid:2096/sub/private-value", device)
             }
             assertEquals(404, failure.statusCode)
             assertEquals(expected, failure.hwidFailure)
@@ -95,7 +95,7 @@ class ManagedSubscriptionHttpTest {
             Connection(url, 302, mapOf("Location" to "https://external.example.invalid/")).also(connections::add)
         })
         val failure = assertThrows(SubscriptionHttpException::class.java) {
-            client.fetchManaged("https://example.invalid/sub/one", device)
+            client.fetchManaged("https://fi.example.invalid:2096/sub/one", device)
         }
         assertEquals(302, failure.statusCode)
         assertEquals(1, connections.size)
@@ -107,8 +107,30 @@ class ManagedSubscriptionHttpTest {
         var opened = false
         val client = SubscriptionClient(openConnection = { url -> opened = true; Connection(url) })
         assertThrows(IllegalArgumentException::class.java) {
-            client.fetchManaged("http://example.invalid/sub/one", device)
+            client.fetchManaged("http://fi.example.invalid:2096/sub/one", device)
         }
         assertFalse(opened)
+    }
+
+    @Test fun onlyExplicitFeedOriginsMayReceiveDeviceIdentifier() {
+        val requests = mutableListOf<Connection>()
+        val client = SubscriptionClient(openConnection = { url -> Connection(url).also(requests::add) })
+        for (host in listOf("fi.example.invalid", "se.example.invalid")) {
+            client.fetchManaged("https://$host:2096/custom-prefix/opaque", device)
+        }
+        assertEquals(2, requests.size)
+        assertTrue(requests.all { it.sent["X-HWID"] == "jv1-$device" })
+        for (url in listOf(
+            "https://fi.example.invalid:8443/sub/id", "https://fi.example.invalid/sub/id",
+            "https://fi.example.invalid.evil.invalid:2096/sub/id", "https://evil.invalid:2096/sub/id",
+            "https://fi.example.invalid@evil.invalid:2096/sub/id",
+            "https://user@fi.example.invalid:2096/sub/id", "https://fi.example.invalid:2096/sub/id#frag",
+            "https://fi.example.invalid:2096/", "https://fi.example.invalid:2096/sub/../id",
+            "https://fi.example.invalid:2096/sub/%2e%2e/id", "https://fi.example.invalid:2096//evil.invalid",
+            "http://fi.example.invalid:2096/sub/id"
+        )) assertThrows(IllegalArgumentException::class.java) { client.fetchManaged(url, device) }
+        assertEquals(2, requests.size)
+        client.fetch("https://fi.example.invalid:2096/sub/import")
+        assertNull(requests.last().sent["X-HWID"])
     }
 }

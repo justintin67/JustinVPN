@@ -45,6 +45,12 @@ object VlessRealityProfileJson {
             append(',')
             appendJsonField("grpcMultiMode", profile.grpcMultiMode.toString())
             append(',')
+            appendJsonField("policyConflict", profile.policyConflict.toString())
+            append(',')
+            profile.managedRegion?.let {
+                appendJsonField("managedRegion", it)
+                append(',')
+            }
             appendJsonField("label", profile.label)
             append(',')
             appendJsonField("protocol", profile.protocol.name)
@@ -87,6 +93,8 @@ object VlessRealityProfileJson {
             grpcServiceName = parser.optionalString("grpcServiceName", ""),
             grpcAuthority = parser.optionalString("grpcAuthority", ""),
             grpcMultiMode = parser.optionalString("grpcMultiMode", "false").toBoolean(),
+            policyConflict = parser.optionalString("policyConflict", "false").toBoolean(),
+            managedRegion = parser.optionalString("managedRegion", "").takeIf { it == "ES" || it == "SE" },
             label = SubscriptionDisplayText.sanitize(parser.optionalString("label", "")),
             protocol = OutboundProtocol.valueOf(parser.optionalString("protocol", "VLESS")),
             security = StreamSecurity.valueOf(parser.optionalString("security", "REALITY")),

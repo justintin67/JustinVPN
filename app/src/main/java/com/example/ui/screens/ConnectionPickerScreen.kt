@@ -30,12 +30,12 @@ internal fun ConnectionPickerScreen(
     profiles: List<VlessRealityProfile>,
     selectedProfile: VlessRealityProfile?,
     isConnectionActive: Boolean,
-    onLegacySelect: (VlessRealityProfile) -> Unit,
+    onChoose: (ConnectionTarget) -> Unit,
     onConnect: (ConnectionTarget, Boolean) -> Unit,
-    onStop: () -> Unit,
     onSubscribe: () -> Unit,
     modifier: Modifier = Modifier,
     showTitle: Boolean = true,
+    allowCatalog: Boolean = true,
 ) {
     val context = LocalContext.current
     val imports by viewModel.importedSubscriptions.collectAsStateWithLifecycle()
@@ -53,16 +53,14 @@ internal fun ConnectionPickerScreen(
     var catalogError by remember { mutableStateOf<Int?>(null) }
     val catalogProfiles = remember(profiles) { profiles.filter(AddressCatalog::supports).distinctBy(SmartConnectProfileKey::of) }
     val countries = remember(profiles) {
-        profiles.filterNot(SmartConnectProfileOrder::isCdnProfile)
-            .mapNotNull { SubscriptionDisplayText.managedCountry(it.label) }.distinct()
+        profiles.filterNot(SmartConnectProfileOrder::manualOnly)
+            .mapNotNull { it.shownCountry() }.distinct()
     }
-    val manualProfiles = remember(profiles) {
-        profiles.filter {
-            SubscriptionDisplayText.managedCountry(it.label) == null || SmartConnectProfileOrder.isCdnProfile(it)
-        }
+    val manualProfiles = profiles // every supported node remains individually selectable here only
+    val hasConflicts = remember(profiles, imports.items) {
+        profiles.any { it.policyConflict } || imports.items.any { sub -> sub.profiles.any { it.policyConflict } }
     }
     val legacyTarget = ConnectionTarget()
-    val hasLegacyCandidates = viewModel.hasCandidates(legacyTarget)
     var editId by rememberSaveable { mutableStateOf<String?>(null) }
     var openSource by remember { mutableStateOf<String?>(null) }
     var deleteId by remember { mutableStateOf<String?>(null) }
@@ -84,30 +82,24 @@ internal fun ConnectionPickerScreen(
     val (pinnedSubscriptions, otherSubscriptions) = remember(imports.items) { imports.items.partition { it.pinned } }
     val subscriptionCard: @Composable (ImportedSubscription) -> Unit = { subscription ->
         val sourceTarget = ConnectionTarget(sourceId = subscription.id)
+        val profileKeys = remember(subscription.profiles) {
+            subscription.profiles.mapTo(mutableSetOf(), SmartConnectProfileKey::of)
+        }
         val name = subscription.name.ifBlank { uiText(R.string.jv_sub_untitled) }
         GlassCard {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if ((active ?: target).sourceId == subscription.id) Text("✓", color = MaterialTheme.colorScheme.primary)
-            }
+            GlassAction(title = name, subtitle = words("Выбрать подписку для главной кнопки", "Use this subscription on Home"),
+                onClick = { onChoose(sourceTarget.homeSmart()) }, showChevron = target.sourceId != subscription.id)
+            if (target.sourceId == subscription.id) GlassSubtitle(words("✓ Выбрана", "✓ Selected"))
             GlassSubtitle(uiText(R.string.jv_profiles_count, subscription.profiles.size))
             if (subscription.skipped > 0) GlassSubtitle(uiText(R.string.jv_sub_ignored, subscription.skipped))
             if (subscription.url != null) {
                 GlassSubtitle(uiText(R.string.jv_sub_updated_at,
                     DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, language).format(Date(subscription.updatedAt))))
             }
-            LatencyText(scans[sourceTarget]?.forProfiles(subscription.profiles))
+            LatencyText(scans[sourceTarget]?.forKeys(profileKeys))
             val canConnectAutomatically = viewModel.hasCandidates(sourceTarget)
             if (!canConnectAutomatically && subscription.profiles.isNotEmpty()) {
                 GlassSubtitle(uiText(R.string.jv_sub_cdn_manual))
-            }
-            GlassButton(
-                enabled = canConnectAutomatically,
-                onClick = { onConnect(sourceTarget, true) },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(uiText(if (active?.sourceId == subscription.id && isConnectionActive)
-                    R.string.jv_connected else R.string.jv_smart_action))
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(enabled = !imports.busy, onClick = { openSource = subscription.id }) {
@@ -217,12 +209,14 @@ internal fun ConnectionPickerScreen(
                 }
             }
         } else {
+            item { GlassAction(title = "JustinVPN", subtitle = words("Выбрать подписку для главной кнопки", "Use this subscription on Home"),
+                onClick = { onChoose(ConnectionTarget().homeSmart()) }, showChevron = target.sourceId != JUSTIN_SOURCE_ID) }
             item {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(enabled = !refreshing, onClick = { viewModel.refreshSubscription(force = true) }) {
                         Text(uiText(R.string.jv_sub_refresh))
                     }
-                    if (BuildConfig.JUSTIN_CATALOG_SIGNER.isNotBlank() && catalogProfiles.isNotEmpty()) {
+                    if (allowCatalog && BuildConfig.JUSTIN_CATALOG_SIGNER.isNotBlank() && catalogProfiles.isNotEmpty()) {
                         TextButton(onClick = {
                             catalogError = null
                             showCatalog = true
@@ -238,11 +232,18 @@ internal fun ConnectionPickerScreen(
             }
             items(countries, key = { it }) { country ->
                 val countryTarget = ConnectionTarget(country = country)
+                val countryProfiles = remember(profiles, country) { profiles.filter(countryTarget::matchesCandidate) }
+                val profileKeys = remember(countryProfiles) {
+                    countryProfiles.mapTo(mutableSetOf(), SmartConnectProfileKey::of)
+                }
+                val location = remember(countryProfiles, country, language) {
+                    SubscriptionDisplayText.badge(country, language)
+                }
                 LocationCard(
-                    name = SubscriptionDisplayText.countryName(country, language),
-                    latency = scans[countryTarget]?.forProfiles(profiles.filter(countryTarget::matchesManagedProfile)),
+                    name = location,
+                    latency = scans[countryTarget]?.forKeys(profileKeys),
                     selected = (active ?: target) == countryTarget,
-                    onConnect = { onConnect(countryTarget, true) },
+                    onConnect = { onChoose(countryTarget) },
                     onCancelLatency = viewModel::cancelLatencyScan,
                     onLatency = { viewModel.scanLatency(context, listOf(countryTarget), force = true) }
                 )
@@ -250,24 +251,17 @@ internal fun ConnectionPickerScreen(
             if (manualProfiles.isNotEmpty()) {
                 item {
                     GlassCard {
-                        Text(uiText(R.string.jv_sub_test_profiles), style = MaterialTheme.typography.titleMedium)
-                        LatencyText(scans[legacyTarget])
-                        if (hasLegacyCandidates || isConnectionActive) {
-                            GlassButton(
-                                onClick = { if (isConnectionActive) onStop() else onConnect(legacyTarget, true) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text(uiText(if (isConnectionActive) R.string.jv_disconnect else R.string.jv_smart_action)) }
-                        }
+                        Text(words("Список серверов", "Server list"), style = MaterialTheme.typography.titleMedium)
                     }
                 }
                 items(manualProfiles, key = { "test-${SmartConnectProfileKey.of(it)}" }) { profile ->
                     val key = SmartConnectProfileKey.of(profile)
-                    val country = SubscriptionDisplayText.managedCountry(profile.label)
+                    val country = SubscriptionDisplayText.managedCountry(profile)
                     val scan = scans[ConnectionTarget(country = country)]
                     val delay = scan?.results?.get(key)
                     val noResponse = scan?.noResponse?.contains(key) == true
                     val selected = (active ?: target).sourceId == JUSTIN_SOURCE_ID &&
-                        selectedProfile?.let { SubscriptionRefreshPolicy.sameIdentity(it, profile) } == true &&
+                        selectedProfile?.let { SmartConnectProfileKey.of(it) == key } == true &&
                         (active ?: target).country == country
                     GlassAction(
                         title = SubscriptionDisplayText.profileName(profile.label)
@@ -281,12 +275,18 @@ internal fun ConnectionPickerScreen(
                             if (delay != null) append(" · ${uiText(R.string.jv_sub_latency_value, delay)}")
                             else if (noResponse) append(" · ${uiText(R.string.jv_sub_latency_no_response)}")
                         },
-                        onClick = { onLegacySelect(profile) }
+                        onClick = { onConnect(ConnectionTarget(country = country, profileKey = SubscriptionRefreshPolicy.choiceKey(profile)), false) }
                     )
                 }
             }
         }
 
+        if (hasConflicts) {
+            item {
+                GlassSubtitle(words("У части узлов расходятся метки страны или БС. Для них доступен только ручной выбор.",
+                    "Some nodes have conflicting country or CDN labels. Manual selection only."))
+            }
+        }
         if (otherSubscriptions.isNotEmpty() || (imports.ready && imports.items.isEmpty())) {
             item { SectionLabel(uiText(R.string.jv_sub_imported_title)) }
             if (otherSubscriptions.isEmpty()) item { GlassSubtitle(uiText(R.string.jv_sub_imported_empty)) }
@@ -307,6 +307,9 @@ internal fun ConnectionPickerScreen(
     }
     if (expanded != null) {
         val groupScan = scans[ConnectionTarget(sourceId = expanded.id)]
+        val rows = remember(expanded.profiles) {
+            expanded.profiles.map { profile -> SmartConnectProfileKey.of(profile) to profile }
+        }
         ProfileBrowserDialog(
             title = expanded.name.ifBlank { uiText(R.string.jv_sub_servers) },
             onDismiss = { openSource = null },
@@ -315,11 +318,10 @@ internal fun ConnectionPickerScreen(
                     Modifier.fillMaxSize(), contentPadding = PaddingValues(18.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(expanded.profiles, key = { SmartConnectProfileKey.of(it) }) { profile ->
-                        val key = SmartConnectProfileKey.of(profile)
-                        val nodeTarget = ConnectionTarget(
-                            sourceId = expanded.id, profileKey = SubscriptionRefreshPolicy.selectionKey(profile)
-                        )
+                    items(rows, key = { it.first }) { (key, profile) ->
+                        val nodeTarget = remember(expanded.id, key) {
+                            ConnectionTarget(sourceId = expanded.id, profileKey = SubscriptionRefreshPolicy.choiceKey(profile))
+                        }
                         val measurement = scans[nodeTarget]
                         val delay = if (measurement == null) groupScan?.results?.get(key) else measurement.results[key]
                         val noResponse = (measurement ?: groupScan)?.noResponse?.contains(key) == true
@@ -424,7 +426,7 @@ private fun LocationCard(
             LatencyText(latency)
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = onConnect) { Text(uiText(R.string.jv_connect)) }
+            TextButton(onClick = onConnect) { Text(words("Выбрать страну", "Select country")) }
             LatencyButton(latency, onCancelLatency, onLatency)
         }
     }
@@ -455,8 +457,7 @@ private fun LatencyText(state: LatencyScanState?) {
     }
 }
 
-private fun LatencyScanState.forProfiles(profiles: List<VlessRealityProfile>): LatencyScanState {
-    val keys = profiles.mapTo(mutableSetOf(), SmartConnectProfileKey::of)
+private fun LatencyScanState.forKeys(keys: Set<String>): LatencyScanState {
     return copy(results = results.filterKeys(keys::contains), noResponse = noResponse.intersect(keys))
 }
 

@@ -26,8 +26,28 @@ internal object SubscriptionDisplayText {
         label.substringBefore('|').takeIf { it.startsWith("cc=", ignoreCase = true) }
             ?.substringAfter('=')?.uppercase(Locale.ROOT)?.takeIf(COUNTRY_CODES::contains)
 
+    fun managedCountry(profile: VlessRealityProfile): String? =
+        managedCountry(profile.label) ?: profile.managedRegion
+
     fun countryName(code: String, locale: Locale): String =
         Locale.Builder().setRegion(code).build().getDisplayCountry(locale)
+
+    // A country code alone does not establish a city for a third-party profile.
+    private val madrid = Regex("""(?:^|[^\p{L}])(madrid|мадрид)(?:$|[^\p{L}])""", RegexOption.IGNORE_CASE)
+
+    fun locationName(code: String, locale: Locale, labels: List<String>): String {
+        val country = countryName(code, locale)
+        if (code != "ES" || labels.isEmpty() || !labels.all {
+                (managedCountry(it) ?: code) == "ES" && madrid.containsMatchIn(profileName(it))
+            }) return country
+        return country + if (locale.language == "ru") " · Мадрид" else " · Madrid"
+    }
+
+    fun badge(code: String, locale: Locale): String {
+        if (code !in COUNTRY_CODES) return ""
+        val flag = code.map { Character.toChars(0x1F1E6 + (it - 'A')).concatToString() }.joinToString("")
+        return "$flag ${countryName(code, locale)}"
+    }
 
     fun profileName(label: String): String =
         if (managedCountry(label) != null) label.substringAfter('|', "") else label
@@ -40,9 +60,21 @@ internal data class ConnectionTarget(
     val country: String? = null,
     val profileKey: String? = null,
     val addressCatalog: Boolean = false,
+    val sourceWide: Boolean = false, // explicit Smart source: null country in legacy selections means untagged only
 ) {
+    fun homeSmart(): ConnectionTarget = if (profileKey != null || addressCatalog || country == null)
+        ConnectionTarget(sourceId = sourceId, sourceWide = true) else this
+
+    fun matchesCandidate(profile: VlessRealityProfile): Boolean = when {
+        sourceWide && profileKey == null && country == null && !addressCatalog -> true
+        country != null && profileKey == null && !addressCatalog -> profile.shownCountry() == country
+        else -> matchesManagedProfile(profile)
+    }
+
     fun matchesManagedProfile(profile: VlessRealityProfile): Boolean =
-        SubscriptionDisplayText.managedCountry(profile.label) == country
+        SubscriptionDisplayText.managedCountry(profile) == country ||
+            (country == null && profileKey != null && profile.managedRegion != null &&
+                profileKey == SubscriptionRefreshPolicy.choiceKey(profile))
 }
 
 internal data class VpnConnectionRequest(
@@ -56,5 +88,7 @@ internal data class VpnConnectionRequest(
     val managedDevice: String? = null,
     val options: VpnRuntimeOptions = VpnRuntimeOptions(),
     val preferLowestDelay: Boolean = false,
+    val revision: String = "",
+    val binding: String? = null,
     val guided: Boolean = false
 )

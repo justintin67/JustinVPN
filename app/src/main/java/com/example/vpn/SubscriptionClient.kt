@@ -9,10 +9,10 @@ import java.net.URL
  * Downloads subscription content without changing VPN state.
  *
  * PHASE 3B.2 scope:
- * - HTTP/HTTPS GET only
+ * - HTTPS GET only
  * - bounded response size
  * - connection/read timeouts
- * - no redirects to another protocol
+ * - redirects disabled
  * - no parser or VPN side effects
  */
 class SubscriptionClient(
@@ -30,6 +30,7 @@ class SubscriptionClient(
     /** Only the account-managed source sends this per-account installation identifier. */
     internal fun fetchManaged(url: String, deviceId: String): String {
         require(Regex("[0-9a-f]{32}").matches(deviceId)) { "Invalid managed device identifier" }
+        require(ManagedFeedOrigin.accepts(url)) { "Unapproved managed subscription origin" }
         return fetchResponse(url, "jv1-$deviceId").body
     }
 
@@ -53,9 +54,10 @@ class SubscriptionClient(
             "Subscription URL must use HTTPS"
         }
 
-        val connection = openConnection(URL(uri.toString()))
+        val connection = openConnection(uri.toURL())
 
         return try {
+            if (hwid != null) connection.useCaches = false
             connection.instanceFollowRedirects = false
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
@@ -78,6 +80,8 @@ class SubscriptionClient(
                 throw SubscriptionHttpException(statusCode, hwidFailure)
             }
 
+            if (hwid != null && (statusCode != 200 || connection.getHeaderField("Content-Range") != null))
+                throw IOException("Incomplete managed subscription")
             val declaredLength = connection.contentLengthLong
             require(declaredLength <= maxResponseBytes.toLong() || declaredLength < 0) {
                 "Subscription response is too large"
@@ -100,6 +104,8 @@ class SubscriptionClient(
                     output.write(buffer, 0, count)
                 }
 
+                if (hwid != null && declaredLength >= 0 && declaredLength != total.toLong())
+                    throw IOException("Incomplete managed subscription")
                 output.toString(Charsets.UTF_8.name())
             }
             DownloadedSubscription(body, connection.getHeaderField("profile-title"))
@@ -124,3 +130,18 @@ internal class SubscriptionHttpException(
     val hwidFailure: SubscriptionHwidFailure,
 ) : IOException("Subscription HTTP $statusCode (${hwidFailure.name})")
 
+
+
+/** Exact first-party feed origins. Do not follow redirects or infer new hosts from account data. */
+internal object ManagedFeedOrigin {
+    fun accepts(value: String): Boolean {
+        val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return false
+        val path = uri.rawPath ?: return false
+        return uri.scheme.equals("https", true) &&
+            (uri.host?.lowercase(java.util.Locale.ROOT) in setOf("fi.example.invalid", "se.example.invalid")) &&
+            uri.port == 2096 && uri.rawUserInfo == null && uri.rawFragment == null &&
+            path.length > 1 && path.startsWith("/") && !path.startsWith("//") &&
+            uri.normalize().rawPath == path &&
+            !Regex("%(?:2e|2f|5c)", RegexOption.IGNORE_CASE).containsMatchIn(path) && '\\' !in path
+    }
+}

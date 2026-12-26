@@ -40,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
@@ -47,6 +48,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetSocketAddress
 import com.example.BuildConfig
+
+
 
 internal data class SystemVpnState(val alwaysOn: Boolean? = null, val lockdown: Boolean? = null)
 
@@ -93,18 +96,66 @@ class SimpleVpnService : VpnService() {
         @Volatile private var runningService: SimpleVpnService? = null
         internal fun refreshSystemState() { runningService?.publishSystemState() }
 
-        internal fun updateAutomation(context: Context): Boolean = try {
+        internal fun automationFailure(context: Context, reason: String, disableWifi: Boolean = true) {
+            if (disableWifi) VpnRuntimeSettings.disableWifi(context)
+            _startFailure.value = StartFailure(ConnectionTarget(), false, VpnRuntimeSettings.guided(context), reason, false)
+        }
+
+        internal fun policyChanged(context: Context, deleted: String? = null) {
+            if (deleted != null) {
+                for ((key, request) in pendingConnections.snapshot())
+                    if (request.target.sourceId == deleted) pendingConnections.remove(key)
+            }
+            val service = runningService ?: return
+            synchronized(service.lifecycleLock) {
+                val old = service.activeRequest
+                if (old != null && (deleted == old.target.sourceId ||
+                        (deleted == null && !service.isCurrentMode(old)))) {
+                    service.disconnectVpn(manual = false)
+                } else if (_serviceStatus.value == ConnectionStatus.DISCONNECTED) {
+                    service.lifecycleGeneration++
+                    if (!VpnRuntimeSettings.resumeRequested(context)) {
+                        service.wantConnection = false
+                        service.recovery.stop()
+                        _waiting.value = false
+                    }
+                    service.finishIfIdle()
+                }
+            }
+        }
+
+        internal fun updateAutomation(context: Context): Boolean {
+            val ok = try {
             val intent = Intent(context, SimpleVpnService::class.java).setAction(ACTION_AUTOMATION)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
-            else context.startService(intent)
-            true
-        } catch (_: RuntimeException) { false }
+            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                context.startForegroundService(intent) else context.startService(intent)
+            started != null
+            } catch (_: RuntimeException) { false }
+            if (!ok) automationFailure(context, "BACKGROUND_START_DENIED")
+            return ok
+        }
+
+        private val _waiting = MutableStateFlow(false)
+        internal val waiting = _waiting.asStateFlow()
+        private val _startFailure = MutableStateFlow<StartFailure?>(null)
+        internal val startFailure = _startFailure.asStateFlow()
+        internal fun reportStartFailure(target: ConnectionTarget, smart: Boolean, guided: Boolean) {
+            _startFailure.value = StartFailure(target, smart, guided)
+        }
+        internal fun dismissStartFailure() { _startFailure.value = null }
+        internal fun physicalNetwork(): Network? = runningService?.physicalNetworks?.entries
+            ?.filter { it.value.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
+            ?.maxByOrNull { it.value.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }?.key
 
         private val _connectedTarget = MutableStateFlow<ConnectionTarget?>(null)
         internal val connectedTarget: StateFlow<ConnectionTarget?> = _connectedTarget
 
+        @Synchronized
         internal fun startConnection(context: Context, request: VpnConnectionRequest): Boolean {
             if (request.profiles.isEmpty()) return false
+            // A second tap before onStartCommand must not enqueue another start.
+            if (_serviceStatus.value != ConnectionStatus.DISCONNECTED || _waiting.value || pendingConnections.snapshot().isNotEmpty()) return true
+            dismissStartFailure()
             val id = java.util.UUID.randomUUID().toString()
             pendingConnections.put(id, request)
             val intent = Intent(context, SimpleVpnService::class.java).apply {
@@ -112,12 +163,10 @@ class SimpleVpnService : VpnService() {
                 putExtra(EXTRA_CONNECTION_ID, id)
             }
             return try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-                true
+                val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                    context.startForegroundService(intent) else context.startService(intent)
+                if (started == null) pendingConnections.remove(id)
+                started != null
             } catch (error: RuntimeException) {
                 pendingConnections.remove(id)
                 Log.w(TAG, "Could not start VPN service; reason=${SafeDiagnostics.failureReason(error)}")
@@ -125,11 +174,16 @@ class SimpleVpnService : VpnService() {
             }
         }
 
+        @Synchronized
         fun stopVpn(context: Context) {
+            pendingConnections.evictAll()
             val intent = Intent(context, SimpleVpnService::class.java).apply {
                 action = ACTION_DISCONNECT
             }
-            context.startService(intent)
+            VpnRuntimeSettings.setResumeRequested(context, false)
+            runningService?.let { it.disconnectVpn(); return }
+            try { context.startService(intent) }
+            catch (_: RuntimeException) { automationFailure(context, "BACKGROUND_START_DENIED", false) }
         }
     }
 
@@ -143,6 +197,31 @@ class SimpleVpnService : VpnService() {
     private var coreController: CoreController? = null
     private var coreCallbackHandler: CoreCallbackHandler? = null
     private var vpnJob: Job? = null
+    @Volatile private var activeRequest: VpnConnectionRequest? = null
+    private fun isCurrentMode(request: VpnConnectionRequest) = ConnectionPolicy.current(
+        request.guided, VpnRuntimeSettings.guided(this), request.revision, VpnRuntimeSettings.revision(this))
+
+    private fun authorized(request: VpnConnectionRequest): Boolean {
+        if (!isCurrentMode(request)) return false
+        if (request.target.sourceId != JUSTIN_SOURCE_ID) return true
+        val access = JustinAccount.access.value
+        return request.binding != null && request.binding == JustinAccount.binding() &&
+            request.managedDevice == access.deviceId && access.permits()
+    }
+
+    private fun reviewGrant(request: VpnConnectionRequest, state: JustinAccess) {
+        synchronized(lifecycleLock) {
+            if (activeRequest !== request || stopping || revoked) return
+            val decision = ConnectionPolicy.recovery(state, SystemClock.elapsedRealtime(),
+                state.deviceId == request.managedDevice && request.binding != null && request.binding == JustinAccount.binding(),
+                wantConnection, recovery.canRecover(VpnRuntimeSettings.load(this).reconnect, systemRecovery()),
+                false, isCurrentMode(request))
+            if (decision == RecoveryDecision.WAIT || decision == RecoveryDecision.CANCEL) {
+                disconnectVpn(manual = false, preserveIntent = decision == RecoveryDecision.WAIT)
+            }
+        }
+    }
+
     private var managedAccessJob: Job? = null
     private var smartConnectJob: Job? = null
     private var coreEnvInitialized = false
@@ -157,18 +236,33 @@ class SimpleVpnService : VpnService() {
     private var automationJob: Job? = null
     @Volatile private var preparingRequest: Job? = null
     private val backoff = ReconnectBackoff()
+    private val recovery = RecoverySession()
+    private var legacySystemRequest = false
+    private fun systemRecovery() = _systemVpnState.value.alwaysOn == true || legacySystemRequest
     @Volatile private var nextAttemptAt = 0L
     @Volatile private var lastHealthAt = 0L
     private var lastSystemStatusAt = 0L
-    @Volatile private var healthFailures = 0
+    private val healthWindow = TunnelHealthWindow()
+    private var networkEpoch = 0L
     private val physicalNetworks = java.util.concurrent.ConcurrentHashMap<Network, NetworkCapabilities>()
     @Volatile private lateinit var wifiGate: WifiAutoConnectGate
     private var networkCallbackRegistered = false
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            physicalNetworks[network] = caps
+            synchronized(lifecycleLock) {
+                val previous = physicalNetworks.put(network, caps)
+                if (previous == null || previous.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) !=
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) networkEpoch++
+            }
         }
-        override fun onLost(network: Network) { physicalNetworks.remove(network) }
+        override fun onLost(network: Network) {
+            synchronized(lifecycleLock) {
+                physicalNetworks.remove(network)
+                wifiGate.lost(network.toString())
+                VpnRuntimeSettings.setPausedWifi(this@SimpleVpnService, wifiGate.snapshot())
+                networkEpoch++
+            }
+        }
     }
 
     private val processFinder = object : ProcessFinder {
@@ -255,81 +349,148 @@ class SimpleVpnService : VpnService() {
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
             cm.registerNetworkCallback(request, networkCallback, Handler(Looper.getMainLooper()))
             networkCallbackRegistered = true
-            cm.allNetworks.forEach { network -> cm.getNetworkCapabilities(network)?.takeIf {
-                it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            }?.let { physicalNetworks[network] = it } }
+            // registerNetworkCallback delivers matching networks already present, too.
         }
         if (automationJob?.isActive == true) return
         automationJob = serviceScope.launch {
             while (isActive && !revoked) {
                 val now = SystemClock.elapsedRealtime()
+                activeRequest?.takeIf { it.managedDevice != null && !JustinAccount.access.value.permits(now) }
+                    ?.let { reviewGrant(it, JustinAccount.access.value) }
                 if (now - lastSystemStatusAt >= 10_000L) {
                     publishSystemState()
                     lastSystemStatusAt = now
                 }
                 synchronized(lifecycleLock) {
-                    wifiGate.update(wifiNetworks(), wifiNetworks(validatedOnly = true))
+                    if (wantConnection && _waiting.value && _serviceStatus.value == ConnectionStatus.DISCONNECTED &&
+                        !recovery.allowed(now, VpnRuntimeSettings.load(this@SimpleVpnService).reconnect, systemRecovery())) {
+                        endRecovery()
+                        finishIfIdle()
+                    }
                     val paused = wifiGate.snapshot()
                     if (VpnRuntimeSettings.pausedWifi(this@SimpleVpnService) != paused) {
                         VpnRuntimeSettings.setPausedWifi(this@SimpleVpnService, paused)
                     }
                 }
-                val shouldRetry = synchronized(lifecycleLock) {
+                val retry = synchronized(lifecycleLock) {
                     if (_serviceStatus.value == ConnectionStatus.DISCONNECTED && !stopping && !cleanupInProgress &&
-                        preparingRequest?.isActive != true && now >= nextAttemptAt) {
-                        if (VpnRuntimeSettings.load(this@SimpleVpnService).autoWifi &&
-                            wifiGate.update(wifiNetworks(), wifiNetworks(validatedOnly = true))) wantConnection = true
-                        wantConnection && hasPhysicalNetwork()
-                    } else false
+                        preparingRequest?.isActive != true && now >= nextAttemptAt && hasPhysicalNetwork()) {
+                        val wifi = !wantConnection && wifiReady()
+                        if (wifi || wantConnection && recovery.claim(now, VpnRuntimeSettings.load(this@SimpleVpnService).reconnect, systemRecovery()))
+                            RecoveryTicket(lifecycleGeneration, wifi, networkEpoch) else null
+                    } else null
                 }
-                if (shouldRetry) {
+                if (retry != null) {
+                    val wifi = retry.wifi
                     if (VpnService.prepare(this@SimpleVpnService) != null) {
-                        revoked = true
-                        disconnectVpn(manual = false)
-                        break
+                        val rejected = synchronized(lifecycleLock) {
+                            if (!retry.current(lifecycleGeneration, networkEpoch, stopping, revoked)) false else {
+                                revoked = true
+                                automationFailure(this@SimpleVpnService, "VPN_PERMISSION")
+                                disconnectVpn(manual = false)
+                                true
+                            }
+                        }
+                        if (rejected) break else continue
                     }
-                    val request = try { VpnResumeStore(this@SimpleVpnService).resolve() }
+                    var terminal: String? = null
+                    val request = try { VpnResumeStore(this@SimpleVpnService, wifi).resolve() }
                         catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { null }
-                    if (request == null) {
-                        nextAttemptAt = now + backoff.nextDelayMs()
-                        updateNotification("Open JustinVPN: select a profile and verify subscription")
-                    } else if (wantConnection && !stopping) beginRequest(request, remember = false)
+                        catch (e: InvalidResume) { terminal = e.reason; null }
+                        catch (e: JustinAccountError) {
+                            if (ConnectionPolicy.failure(e.status)) terminal = "VERIFY_ACCOUNT"
+                            null
+                        }
+                        catch (e: SubscriptionHttpException) {
+                            if (e.statusCode in listOf(401, 403, 404, 410)) terminal = "VERIFY_ACCOUNT"
+                            null
+                        }
+                        catch (_: java.io.IOException) { null }
+                        catch (_: Exception) { terminal = "STORAGE_ERROR"; null }
+                    synchronized(lifecycleLock) {
+                        if (retry.current(lifecycleGeneration, networkEpoch, stopping, revoked) && hasPhysicalNetwork() &&
+                            _serviceStatus.value == ConnectionStatus.DISCONNECTED &&
+                            (if (wifi) !wantConnection && wifiReady() else wantConnection && recovery.canRecover(
+                                VpnRuntimeSettings.load(this@SimpleVpnService).reconnect, systemRecovery()))) {
+                            if (terminal != null) {
+                                if (!wifi) {
+                                    endRecovery()
+                                }
+                                automationFailure(this@SimpleVpnService, terminal, wifi)
+                                finishIfIdle()
+                            } else if (request == null) {
+                                if (!wifi) attemptEnded() else {
+                                    nextAttemptAt = SystemClock.elapsedRealtime() + backoff.nextDelayMs()
+                                    updateNotification("Open JustinVPN: select a profile and verify subscription")
+                                }
+                            } else beginRequest(request, remember = wifi)
+                        }
+                    }
                 }
                 if (_serviceStatus.value == ConnectionStatus.CONNECTED && now - lastHealthAt >= 30_000L) {
                     lastHealthAt = now
-                    val session = _diagnosticsSession.value
-                    try {
-                        session?.latency() ?: throw DiagnosticsFailure("VPN_CHANGED")
-                        healthFailures = 0
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) {
-                        if (session === _diagnosticsSession.value && ++healthFailures >= 2) {
-                            cleanupVpnResources()?.await()
-                            _serviceStatus.value = ConnectionStatus.DISCONNECTED
-                            attemptEnded()
-                        }
-                    }
+                    checkActiveTunnel()
                 }
                 delay(1_000)
             }
         }
     }
 
-    private fun beginRequest(request: VpnConnectionRequest, remember: Boolean) {
+    private fun wifiReady() = VpnRuntimeSettings.load(this).autoWifi &&
+        wifiGate.update(wifiNetworks(), wifiNetworks(validatedOnly = true))
+
+    private suspend fun checkActiveTunnel() {
+        val (session, generation, epoch) = synchronized(lifecycleLock) {
+            val current = _diagnosticsSession.value ?: return
+            Triple(current, lifecycleGeneration, networkEpoch)
+        }
+        val reachable = try { session.reachableEndpoints() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { -1 } // invalidated session or local error, not two remote failures
+        val (cleanup, after) = synchronized(lifecycleLock) {
+            if (session !== _diagnosticsSession.value || generation != lifecycleGeneration ||
+                stopping || revoked || !wantConnection || _serviceStatus.value != ConnectionStatus.CONNECTED) return
+            if (!healthWindow.shouldRetry(reachable, epoch, epoch == networkEpoch && hasPhysicalNetwork(),
+                    VpnRuntimeSettings.load(this).reconnect || systemRecovery())) return
+            cleanupVpnResources(generation) to lifecycleGeneration
+        }
+        cleanup?.await()
+        synchronized(lifecycleLock) {
+            if (after != lifecycleGeneration || stopping || revoked || !wantConnection) return
+            attemptEnded()
+            _serviceStatus.value = ConnectionStatus.DISCONNECTED
+        }
+    }
+
+    private fun beginRequest(initial: VpnConnectionRequest, remember: Boolean = true) {
+        val request = initial.copy(rules = VpnRuntimeSettings.rules(this, initial.target.sourceId, initial.guided),
+            options = VpnRuntimeSettings.load(this).options)
         val device = request.managedDevice
         val job = synchronized(lifecycleLock) {
             if (stopping || _serviceStatus.value != ConnectionStatus.DISCONNECTED || preparingRequest?.isActive == true) return
-            if (!remember && !wantConnection) return
+            if (!authorized(request)) {
+                endRecovery()
+                automationFailure(this, if (isCurrentMode(request)) "VERIFY_ACCOUNT" else "WIFI_RESELECT", false)
+                finishIfIdle()
+                return
+            }
             if (request.target.sourceId == JUSTIN_SOURCE_ID) {
                 val access = JustinAccount.access.value
-                if (device == null || access.deviceId != device || !access.permits()) { attemptEnded(); return }
+                if (device == null || access.deviceId != device || !access.permits()) {
+                    endRecovery(); finishIfIdle(); return
+                }
             }
             // Reserve on the caller's thread before any IO: Wi-Fi callbacks and a manual tap
             // must never launch competing preparation jobs for different subscriptions.
+            activeRequest = request
             wantConnection = true
-            VpnRuntimeSettings.setResumeRequested(this, true)
+            if (remember) {
+                recovery.beginInitial()
+                backoff.reset()
+                VpnRuntimeSettings.setResumeRequested(this, false)
+            }
             _serviceStatus.value = ConnectionStatus.CONNECTING
+            _waiting.value = false
             serviceScope.launch(start = CoroutineStart.LAZY) {
                 var selectionSaved = !remember
                 try {
@@ -337,48 +498,61 @@ class SimpleVpnService : VpnService() {
                     managedAccessJob = if (request.target.sourceId == JUSTIN_SOURCE_ID) {
                         serviceScope.launch(Dispatchers.Main.immediate) {
                             JustinAccount.access.collect { state ->
-                                if (state.deviceId != device || !state.permits()) disconnectVpn(manual = false)
+                                reviewGrant(request, state)
                             }
                         }
                     } else null
                     if (remember) withContext(Dispatchers.IO) {
                         val target = if (!request.smart && request.target.profileKey == null && request.profiles.size == 1) {
-                            request.target.copy(profileKey = SubscriptionRefreshPolicy.selectionKey(request.profiles.single()))
+                            request.target.copy(profileKey = SubscriptionRefreshPolicy.choiceKey(request.profiles.single()))
                         } else request.target
-                        VpnResumeStore(this@SimpleVpnService).save(VpnResumeSelection(target, request.smart, request.guided))
+                        VpnResumeStore(this@SimpleVpnService).save(VpnResumeSelection(target, request.smart, request.guided, request.binding, request.revision))
                         selectionSaved = true
                     }
                     processCleanupJob?.await()
-                    if (stopping || !wantConnection) return@launch
+                    synchronized(lifecycleLock) {
+                        if (stopping || !wantConnection || preparingRequest !== coroutineContext[Job]) return@launch
+                        if (!authorized(request)) {
+                            if (request.managedDevice != null) reviewGrant(request, JustinAccount.access.value)
+                            else disconnectVpn(manual = false)
+                            return@launch
+                        }
+                    }
                     if (request.smart) {
                         startSmartConnectLoop(request)
-                        if (smartConnectJob?.isActive != true && _serviceStatus.value == ConnectionStatus.CONNECTING) {
-                            _serviceStatus.value = ConnectionStatus.DISCONNECTED
-                            attemptEnded()
+                        synchronized(lifecycleLock) {
+                            if (!stopping && activeRequest === request && smartConnectJob?.isActive != true &&
+                                _serviceStatus.value == ConnectionStatus.CONNECTING) {
+                                attemptEnded()
+                                _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                            }
                         }
                     } else {
                         val profile = request.profiles.firstOrNull() ?: throw IllegalArgumentException("No profile")
                         val name = request.displayName ?: "${profile.transport.uppercase()}: ${profile.address}:${profile.port}"
                         _currentServerName.value = name
-                        if (connectVpn(name, profile, request) < 0 && _serviceStatus.value == ConnectionStatus.CONNECTING) {
-                            _serviceStatus.value = ConnectionStatus.DISCONNECTED
-                            attemptEnded()
+                        if (connectVpn(name, profile, request) < 0) synchronized(lifecycleLock) {
+                            if (!stopping && activeRequest === request && _serviceStatus.value == ConnectionStatus.CONNECTING) {
+                                attemptEnded()
+                                _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                            }
                         }
                     }
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) {
                     if (!selectionSaved) {
+                        automationFailure(this@SimpleVpnService, "STORAGE_ERROR", false)
                         // Never fall back to another subscription's old resume record after a failed save.
                         withContext(Dispatchers.IO) { runCatching { VpnResumeStore(this@SimpleVpnService).clear() } }
                         synchronized(lifecycleLock) {
-                            wantConnection = false
-                            VpnRuntimeSettings.setResumeRequested(this@SimpleVpnService, false)
-                            wifiGate.pause(wifiNetworks())
+                            endRecovery()
                         }
                     }
-                    if (!stopping) {
-                        _serviceStatus.value = ConnectionStatus.DISCONNECTED
-                        if (selectionSaved) attemptEnded() else finishIfIdle()
+                    synchronized(lifecycleLock) {
+                        if (!stopping && preparingRequest === coroutineContext[Job]) {
+                            if (selectionSaved) attemptEnded() else finishIfIdle()
+                            _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                        }
                     }
                 }
             }.also { preparingRequest = it }
@@ -387,16 +561,35 @@ class SimpleVpnService : VpnService() {
         job.start()
     }
 
-    /** No silent retry after a manual stop. System lockdown remains controlled by Android. */
-    private fun attemptEnded() {
-        val settings = VpnRuntimeSettings.load(this)
-        if (!settings.reconnect && _systemVpnState.value.alwaysOn != true) {
-            wantConnection = false
-            VpnRuntimeSettings.setResumeRequested(this, false)
+    /** lifecycleLock guards stop, retry budget and status publication. */
+    private fun endRecovery() {
+        wantConnection = false
+        recovery.stop()
+        activeRequest = null
+        _waiting.value = false
+        VpnRuntimeSettings.setResumeRequested(this, false)
+        if (::wifiGate.isInitialized) {
             wifiGate.pause(wifiNetworks())
+            VpnRuntimeSettings.setPausedWifi(this, wifiGate.snapshot())
         }
-        nextAttemptAt = SystemClock.elapsedRealtime() + backoff.nextDelayMs()
-        if (wantConnection) updateNotification("VPN unavailable; retry scheduled") else finishIfIdle()
+    }
+
+    private fun attemptEnded() = synchronized(lifecycleLock) {
+        if (stopping || revoked || !wantConnection) return@synchronized
+        if (!recovery.waitForRetry(SystemClock.elapsedRealtime(), VpnRuntimeSettings.load(this).reconnect, systemRecovery())) {
+            activeRequest?.let { request ->
+                _startFailure.value = StartFailure(request.target, request.smart, request.guided, "CONNECTION_UNVERIFIED", false)
+            }
+            endRecovery()
+            // Terminal initial failure or exhausted ordinary recovery. No fallback to a different source.
+            finishIfIdle()
+        } else {
+            _waiting.value = true
+            // Do not restart a fresh retry budget after process death mid-recovery.
+            if (!systemRecovery()) VpnRuntimeSettings.setResumeRequested(this, false)
+            nextAttemptAt = SystemClock.elapsedRealtime() + backoff.nextDelayMs()
+            updateNotification("VPN unavailable; retry pending — open JustinVPN to cancel")
+        }
     }
 
     private fun finishIfIdle() {
@@ -415,35 +608,59 @@ class SimpleVpnService : VpnService() {
         latestStartId = startId
         publishSystemState()
         if (intent?.action != ACTION_DISCONNECT) {
-            startForegroundCompat(NOTIFICATION_ID, createNotification("Preparing VPN / monitoring networks"))
-            startAutomationMonitor()
+            try {
+                startForegroundCompat(NOTIFICATION_ID, createNotification("Preparing VPN"))
+            } catch (_: RuntimeException) {
+                val pending = intent?.getStringExtra(EXTRA_CONNECTION_ID)?.let(pendingConnections::remove)
+                if (pending == null) automationFailure(this, "BACKGROUND_START_DENIED")
+                else reportStartFailure(pending.target, pending.smart, pending.guided)
+                if (_serviceStatus.value == ConnectionStatus.DISCONNECTED) stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
         }
         when (intent?.action) {
             ACTION_CONNECT, ACTION_SMART_CONNECT -> {
                 val request = intent.getStringExtra(EXTRA_CONNECTION_ID)?.let(pendingConnections::remove)
-                if (request != null) {
-                    beginRequest(request, remember = true)
+                if (request != null && !_waiting.value) {
+                    beginRequest(request)
                 } else if (_serviceStatus.value == ConnectionStatus.DISCONNECTED) {
                     finishIfIdle()
                 }
             }
 
             ACTION_DISCONNECT -> {
+                pendingConnections.evictAll()
                 disconnectVpn()
             }
             ACTION_AUTOMATION -> {
-                synchronized(lifecycleLock) { wifiGate = WifiAutoConnectGate(VpnRuntimeSettings.pausedWifi(this)) }
+                synchronized(lifecycleLock) {
+                    wifiGate = WifiAutoConnectGate(VpnRuntimeSettings.pausedWifi(this))
+                    if (_serviceStatus.value == ConnectionStatus.DISCONNECTED && !wantConnection) {
+                        lifecycleGeneration++ // discard a Wi-Fi selection still being resolved
+                        nextAttemptAt = 0L
+                    }
+                }
                 if (_serviceStatus.value == ConnectionStatus.DISCONNECTED) finishIfIdle()
             }
             null, VpnService.SERVICE_INTERFACE -> {
-                wantConnection = _systemVpnState.value.alwaysOn == true || VpnRuntimeSettings.resumeRequested(this)
-                // API 26-28 have no isAlwaysOn(): an unflagged system start is its always-on request.
-                if (Build.VERSION.SDK_INT < 29 && intent?.action == VpnService.SERVICE_INTERFACE) wantConnection = true
+                synchronized(lifecycleLock) {
+                    // API 26-28 have no isAlwaysOn(): an unflagged system start is its always-on request.
+                    if (Build.VERSION.SDK_INT < 29 && intent?.action == VpnService.SERVICE_INTERFACE) legacySystemRequest = true
+                    if (_serviceStatus.value == ConnectionStatus.DISCONNECTED && !wantConnection && !stopping) {
+                        val verified = VpnRuntimeSettings.load(this).reconnect && VpnRuntimeSettings.resumeRequested(this)
+                        wantConnection = recovery.beginRestored(systemRecovery(), verified)
+                        if (wantConnection) recovery.waitForRetry(SystemClock.elapsedRealtime(), verified, systemRecovery())
+                        if (wantConnection && !systemRecovery()) VpnRuntimeSettings.setResumeRequested(this, false)
+                        _waiting.value = wantConnection
+                        if (wantConnection) updateNotification("VPN unavailable; retry pending — open JustinVPN to cancel")
+                    }
+                }
                 if (!wantConnection && !VpnRuntimeSettings.load(this).autoWifi) finishIfIdle()
             }
             else -> finishIfIdle()
         }
 
+        if (intent?.action != ACTION_DISCONNECT && !revoked && !stopping) startAutomationMonitor()
         return if (!revoked && (wantConnection || VpnRuntimeSettings.load(this).autoWifi ||
             _systemVpnState.value.alwaysOn == true)) START_STICKY else START_NOT_STICKY
     }
@@ -459,7 +676,7 @@ class SimpleVpnService : VpnService() {
         }
 
         synchronized(lifecycleLock) {
-            if (stopping || cleanupInProgress || processCleanupJob?.isCompleted == false ||
+            if (stopping || !wantConnection || activeRequest !== request || cleanupInProgress || processCleanupJob?.isCompleted == false ||
                 smartConnectJob?.isActive == true ||
                 reservedConnectGeneration != null || vpnJob?.isActive == true ||
                 coreController?.getIsRunning() == true) {
@@ -498,14 +715,11 @@ class SimpleVpnService : VpnService() {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     val profile = queue.nextCandidate() ?: break
                     attemptNumber++
-                    val startedAtMs = SystemClock.elapsedRealtime()
                     val serverName = request.displayName
                         ?: "${profile.transport.uppercase()}: ${profile.address}:${profile.port}"
 
-                    Log.i(TAG, "Smart Connect attempt $attemptNumber/${profiles.size} " +
-                        "transport=${profile.transport} port=${profile.port} starting")
                     _currentServerName.value = serverName
-                    updateNotification("Trying VPN profile: $serverName")
+                    updateNotification("Connecting VPN")
 
                     val attemptResult = CompletableDeferred<Boolean>()
                     val generation = connectVpn(
@@ -519,7 +733,7 @@ class SimpleVpnService : VpnService() {
                     activeGeneration = generation.takeIf { it >= 0L }
                     if (generation < 0L) {
                         Log.w(TAG, "Smart Connect attempt was not started")
-                        return@launch
+                        break
                     }
 
                     val attemptJob = synchronized(lifecycleLock) { vpnJob }
@@ -561,8 +775,6 @@ class SimpleVpnService : VpnService() {
                             .putString(historyKey, adaptiveHistory.serialize())
                             .apply()
                         activeGeneration = null
-                        Log.i(TAG, "Smart Connect succeeded: transport=${profile.transport} port=${profile.port} " +
-                            "attempt=$attemptNumber elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs}")
                         return@launch
                     }
 
@@ -576,21 +788,21 @@ class SimpleVpnService : VpnService() {
                     preferences.edit()
                         .putString(historyKey, adaptiveHistory.serialize())
                         .apply()
-                    Log.w(TAG, "Smart Connect rejected attempt=$attemptNumber " +
-                        "transport=${profile.transport} port=${profile.port} " +
-                        "elapsedMs=${SystemClock.elapsedRealtime() - startedAtMs}; " +
-                        "adaptive cooldown and reputation persisted")
 
-                    if (queue.hasRemaining()) {
+                    if (queue.hasRemaining()) synchronized(lifecycleLock) {
+                        if (stopping || activeRequest !== request || !wantConnection) return@launch
                         Log.w(TAG, "Profile failed; moving to the next Smart Connect candidate")
                         _serviceStatus.value = ConnectionStatus.CONNECTING
                         updateNotification("Connection failed; trying next profile")
                     }
                 }
 
-                Log.i(TAG, "Smart Connect found no verified candidate after $attemptNumber attempts")
-                _serviceStatus.value = ConnectionStatus.DISCONNECTED
-                attemptEnded()
+                synchronized(lifecycleLock) {
+                    if (!stopping && activeRequest === request && wantConnection) {
+                        attemptEnded()
+                        _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                    }
+                }
             } catch (e: CancellationException) {
                 queue.cancel()
                 // Cleanup cancels the in-flight HTTPS call before stopping Xray.
@@ -609,7 +821,7 @@ class SimpleVpnService : VpnService() {
     ): Long {
         val generation: Long
         synchronized(lifecycleLock) {
-            if (stopping || cleanupInProgress || processCleanupJob?.isCompleted == false ||
+            if (stopping || !wantConnection || activeRequest !== request || cleanupInProgress || processCleanupJob?.isCompleted == false ||
                 reservedConnectGeneration != null ||
                 (attemptResult == null && smartConnectJob?.isActive == true) ||
                 vpnJob?.isActive == true || coreController?.getIsRunning() == true) {
@@ -626,10 +838,8 @@ class SimpleVpnService : VpnService() {
             _serviceStatus.value = ConnectionStatus.CONNECTING
         }
 
-        startForegroundCompat(
-            NOTIFICATION_ID,
-            createNotification("Starting Xray core: $serverName...")
-        )
+        // onStartCommand already entered foreground. Keep the system notification generic.
+        updateNotification("Connecting VPN")
 
         val startupJob = serviceScope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -641,7 +851,7 @@ class SimpleVpnService : VpnService() {
                 val endpoint = if (request.target.sourceId == JUSTIN_SOURCE_ID) profile.address else
                     kotlinx.coroutines.runInterruptible(Dispatchers.IO) { PublicEndpoint.tunnelAddress(profile.address) }
                 val builder = Builder()
-                    .setSession(serverName)
+                    .setSession("JustinVPN")
                     .addAddress("10.8.0.2", 24)
                     .addRoute("0.0.0.0", 0)
                     .addDnsServer(request.options.dnsServer)
@@ -654,15 +864,26 @@ class SimpleVpnService : VpnService() {
                         if (appPackage == packageName) continue
                         try {
                             builder.addDisallowedApplication(appPackage)
-                            Log.i(TAG, "Split tunneling: bypassing $appPackage")
-                        } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
-                            Log.w(TAG, "Skipping unavailable bypass app: $appPackage; reason=${SafeDiagnostics.failureReason(e)}")
+                        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
                         }
                     }
                 }
 
-                val establishedInterface = builder.establish()
-                    ?: throw IllegalStateException("VpnService.Builder.establish() returned null")
+                if (!authorized(request)) {
+                    if (request.managedDevice != null) reviewGrant(request, JustinAccount.access.value)
+                    else if (activeRequest === request) disconnectVpn(manual = false)
+                    return@launch
+                }
+                val establishedInterface = try { builder.establish() } catch (_: SecurityException) { null }
+                    ?: run {
+                        synchronized(lifecycleLock) {
+                            if (generation == lifecycleGeneration && activeRequest === request) {
+                                automationFailure(this@SimpleVpnService, "VPN_PERMISSION")
+                                disconnectVpn(manual = false)
+                            }
+                        }
+                        return@launch
+                    }
 
                 synchronized(lifecycleLock) {
                     if (stopping || generation != lifecycleGeneration) {
@@ -741,20 +962,30 @@ class SimpleVpnService : VpnService() {
                     onShutdown = {
                         Log.d(TAG, "Xray core shutdown callback received")
                         attemptResult?.complete(false)
-                        serviceScope.launch {
-                            val current = synchronized(lifecycleLock) {
-                                attemptResult == null && !stopping && generation == lifecycleGeneration
+                        serviceScope.launch shutdown@{
+                            // A pending Smart Connect attempt owns its own failure. A verified
+                            // controller can also exit long after the candidate loop returned.
+                            if (attemptResult != null) {
+                                val owner = synchronized(lifecycleLock) {
+                                    if (generation != lifecycleGeneration || stopping ||
+                                        _serviceStatus.value != ConnectionStatus.CONNECTED) return@shutdown
+                                    smartConnectJob
+                                }
+                                owner?.join()
                             }
-                            if (current) {
-                                cleanupVpnResources(generation)?.await()
-                                _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                            val (cleanup, after) = synchronized(lifecycleLock) {
+                                if (stopping || generation != lifecycleGeneration) return@shutdown
+                                cleanupVpnResources(generation) to lifecycleGeneration
+                            }
+                            cleanup?.await()
+                            synchronized(lifecycleLock) {
+                                if (stopping || after != lifecycleGeneration) return@shutdown
                                 attemptEnded()
+                                _serviceStatus.value = ConnectionStatus.DISCONNECTED
                             }
                         }
                     },
-                    onStatusChange = { status ->
-                        Log.d(TAG, "Xray status: $status")
-                    }
+                    onStatusChange = { _ -> Unit }
                 )
 
                 controller = Libv2ray.newCoreController(callback)
@@ -774,13 +1005,23 @@ class SimpleVpnService : VpnService() {
                     coreController = controller
                 }
 
-                Log.d(TAG, "Starting Xray core with Android TUN fd=$tunFd")
+                Log.d(TAG, "Starting Xray core")
                 synchronized(lifecycleLock) {
                     if (stopping || generation != lifecycleGeneration) {
                         Log.d(TAG, "Connect attempt cancelled before startLoop()")
                         attemptResult?.complete(false)
                         return@launch
                     }
+                }
+                if (!authorized(request)) {
+                    attemptResult?.complete(false)
+                    synchronized(lifecycleLock) {
+                        if (activeRequest === request && generation == lifecycleGeneration) {
+                            if (request.managedDevice != null) reviewGrant(request, JustinAccount.access.value)
+                            else disconnectVpn(manual = false)
+                        }
+                    }
+                    return@launch
                 }
                 controller.startLoop(configJson, tunFd)
 
@@ -807,7 +1048,7 @@ class SimpleVpnService : VpnService() {
 
                 Log.d(
                     TAG,
-                    "Xray core is running with supplied VLESS Reality profile"
+                    "Xray core is running"
                 )
             } catch (e: CancellationException) {
                 Log.d(TAG, "VPN/Xray connect coroutine cancelled")
@@ -820,16 +1061,8 @@ class SimpleVpnService : VpnService() {
 
                 if (shouldCleanup) {
                     Log.e(TAG, "Failed to start Android VPN/Xray lifecycle; reason=${SafeDiagnostics.failureReason(e)}")
-                    val finished = cleanupVpnResources(generation)
-
-                    if (attemptResult == null) {
-                        _serviceStatus.value = ConnectionStatus.DISCONNECTED
-                        val failingStartId = latestStartId
-                        cleanupScope.launch {
-                            finished?.await()
-                            if (latestStartId == failingStartId) attemptEnded()
-                        }
-                    }
+                    if (attemptResult == null) finishFailedGeneration(generation)
+                    else cleanupVpnResources(generation)
                 } else {
                     Log.d(TAG, "Ignoring stale VPN/Xray startup failure; reason=${SafeDiagnostics.failureReason(e)}")
                 }
@@ -852,7 +1085,7 @@ class SimpleVpnService : VpnService() {
     }
 
     private fun probeFailure(e: Exception): String =
-        if (e is XrayConnectivityProbe.ProbeFailure) "host=${e.checkHost} reason=${e.reason}"
+        if (e is XrayConnectivityProbe.ProbeFailure) "reason=${e.reason}"
         else "reason=${SafeDiagnostics.failureReason(e)}"
 
     private suspend fun runConnectivityProbe(
@@ -868,7 +1101,7 @@ class SimpleVpnService : VpnService() {
     ) {
         try {
             val requireBoth = target.sourceId != JUSTIN_SOURCE_ID || verifyFallback
-            val delayMs = if (requireBoth) probe.checkBoth() else probe.checkPrimary()
+            if (requireBoth) probe.checkBoth() else probe.checkPrimary()
             val shouldConnect: Boolean
             synchronized(lifecycleLock) {
                 shouldConnect = !stopping &&
@@ -882,13 +1115,15 @@ class SimpleVpnService : VpnService() {
                 return
             }
 
-            Log.d(TAG, "Xray remote connectivity check succeeded: ${delayMs} ms")
             val connectedForGeneration = synchronized(lifecycleLock) {
                 if (!stopping && generation == lifecycleGeneration &&
-                    coreController?.getIsRunning() == true) {
+                    activeRequest?.let(::authorized) == true && coreController?.getIsRunning() == true) {
                     _connectedTarget.value = target
                     _connectedProfile.value = profile
                     _currentServerName.value = serverName
+                    recovery.verified()
+                    VpnRuntimeSettings.setResumeRequested(this, true)
+                    _waiting.value = false
                     _serviceStatus.value = ConnectionStatus.CONNECTED
                     _diagnosticsSession.value?.close()
                     _diagnosticsSession.value = TunnelDiagnosticsSession(probe, options, origin) {
@@ -898,7 +1133,7 @@ class SimpleVpnService : VpnService() {
                         }
                     }
                     backoff.reset()
-                    healthFailures = 0
+                    healthWindow.reset()
                     lastHealthAt = SystemClock.elapsedRealtime()
                     updateNotification(
                         "VPN tunnel active; remote connectivity verified"
@@ -929,22 +1164,36 @@ class SimpleVpnService : VpnService() {
                 attemptResult.complete(false)
             } else {
                 Log.i(TAG, "Xray remote connectivity check failed; ${probeFailure(e)}")
-                _serviceStatus.value = ConnectionStatus.DISCONNECTED
-                val finished = cleanupVpnResources(generation)
-                val failingStartId = latestStartId
-                cleanupScope.launch {
-                    finished?.await()
-                    if (latestStartId == failingStartId) attemptEnded()
-                }
+                finishFailedGeneration(generation)
             }
         }
     }
 
-    private fun disconnectVpn(manual: Boolean = true) {
-        val requestedAt = SystemClock.elapsedRealtime()
+    private fun finishFailedGeneration(generation: Long) {
+        val (finished, after) = synchronized(lifecycleLock) {
+            if (stopping || generation != lifecycleGeneration || !wantConnection) return
+            cleanupVpnResources(generation) to lifecycleGeneration
+        }
+        cleanupScope.launch {
+            finished?.await()
+            synchronized(lifecycleLock) {
+                if (stopping || after != lifecycleGeneration || !wantConnection) return@launch
+                attemptEnded()
+                _serviceStatus.value = ConnectionStatus.DISCONNECTED
+            }
+        }
+    }
+
+    private fun disconnectVpn(manual: Boolean = true, preserveIntent: Boolean = false) {
         val preparation = synchronized(lifecycleLock) {
-            wantConnection = false
-            VpnRuntimeSettings.setResumeRequested(this, false)
+            val resume = !manual && preserveIntent && !revoked && wantConnection &&
+                recovery.waitForRetry(SystemClock.elapsedRealtime(), VpnRuntimeSettings.load(this).reconnect, systemRecovery())
+            activeRequest = null
+            _waiting.value = resume
+            wantConnection = resume
+            if (!resume) recovery.stop()
+            if (!resume || !systemRecovery()) VpnRuntimeSettings.setResumeRequested(this, false)
+            if (resume) nextAttemptAt = SystemClock.elapsedRealtime() + backoff.nextDelayMs()
             if (manual) {
                 wifiGate.pause(wifiNetworks())
                 VpnRuntimeSettings.setPausedWifi(this, wifiGate.snapshot())
@@ -979,7 +1228,6 @@ class SimpleVpnService : VpnService() {
                 }
                 // An ignored start request can still change the Android start ID.
                 finishIfIdle()
-                Log.d(TAG, "VPN disconnected in ${SystemClock.elapsedRealtime() - requestedAt} ms")
             }
         }
     }
@@ -1062,6 +1310,8 @@ class SimpleVpnService : VpnService() {
     override fun onRevoke() {
         Log.w(TAG, "VPN permission revoked by the system")
         revoked = true
+        pendingConnections.evictAll()
+        automationFailure(this, "VPN_PERMISSION")
         val settings = VpnRuntimeSettings.load(this)
         VpnRuntimeSettings.save(this, settings.copy(autoWifi = false))
         disconnectVpn(manual = false)
@@ -1070,7 +1320,7 @@ class SimpleVpnService : VpnService() {
 
     override fun onDestroy() {
         Log.d(TAG, "Service destroyed")
-        if (runningService === this) runningService = null
+        if (runningService === this) { runningService = null; _waiting.value = false }
         _systemVpnState.value = SystemVpnState()
         if (networkCallbackRegistered) {
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
@@ -1079,6 +1329,7 @@ class SimpleVpnService : VpnService() {
             stopping = true
             lifecycleGeneration += 1L
         }
+        activeRequest = null
         smartConnectJob?.cancel()
         smartConnectJob = null
         vpnJob?.cancel()
@@ -1139,19 +1390,34 @@ class SimpleVpnService : VpnService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setContentTitle("JustinVPN")
             .setContentText(contentText)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+                .setContentTitle("JustinVPN")
+                .setSmallIcon(android.R.drawable.ic_lock_lock)
+                .setOngoing(true)
+                .build())
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+        if (_waiting.value) {
+            val cancel = PendingIntent.getService(this, 1, Intent(this, SimpleVpnService::class.java).setAction(ACTION_DISCONNECT),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel reconnect", cancel)
+        }
+        return builder.build()
     }
 
     private fun updateNotification(contentText: String) {
         val manager =
             getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, createNotification(contentText))
+        try {
+            manager.notify(NOTIFICATION_ID, createNotification(contentText))
+        } catch (_: SecurityException) {
+            Log.w(TAG, "Notification permission unavailable")
+        }
     }
 }

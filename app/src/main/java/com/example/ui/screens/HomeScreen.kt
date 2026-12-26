@@ -52,6 +52,7 @@ fun HomeScreen(
     profileEndpoint: String? = null,
     showProfileEndpoint: Boolean = true,
     beginner: Boolean = false,
+    waiting: Boolean = false,
     connectedSinceMs: Long = 0L
 ) {
     val connected = state.status == ConnectionStatus.CONNECTED
@@ -62,10 +63,11 @@ fun HomeScreen(
         ConnectionStatus.DISCONNECTING -> R.string.jv_disconnecting
         ConnectionStatus.DISCONNECTED -> R.string.jv_disconnected
     })
-    val action = uiText(when (state.status) {
+    val action = if (waiting) uiText(R.string.jv_cancel_connection) else uiText(when (state.status) {
         ConnectionStatus.CONNECTED -> R.string.jv_disconnect
         ConnectionStatus.CONNECTING -> R.string.jv_cancel_connection
-        else -> R.string.jv_connect
+        ConnectionStatus.DISCONNECTING -> R.string.jv_disconnecting
+        ConnectionStatus.DISCONNECTED -> R.string.jv_smart_action
     })
     val accent by animateColorAsState(
         when {

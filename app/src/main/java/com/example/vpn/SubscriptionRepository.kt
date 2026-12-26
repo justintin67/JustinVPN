@@ -25,16 +25,9 @@ class SubscriptionRepository(
                 else client.fetch(subscriptionUrl)
             }
 
-            val managed = SubscriptionParser.parseResult(content)
-            if (compareImport) {
-                runCatching { SubscriptionParser.parseResult(content, thirdParty = true) }
-                    .onSuccess { imported ->
-                        android.util.Log.i("JustinImport", "same-response: managed=${managed.profiles.size} " +
-                            "imported=${imported.profiles.size} malformed=${imported.issues.size} unsupported=${imported.unsupportedReasons}")
-                    }
-                    .onFailure { android.util.Log.w("JustinImport", "same-response: parse rejected") }
-            }
-            managed
+            if (managedDeviceId != null && localContent == null) {
+                SubscriptionParser.parseAccount(content, subscriptionUrl)
+            } else SubscriptionParser.parseResult(content)
         }
 }
 

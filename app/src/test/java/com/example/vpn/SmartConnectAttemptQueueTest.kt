@@ -56,7 +56,7 @@ class SmartConnectAttemptQueueTest {
 
     @Test
     fun skipsCdnBeforeRankingAndBeforeTheAttemptLimit() {
-        val cdn = profile("edge", "xhttp").copy(address = "just.example.invalid")
+        val cdn = profile("edge", "xhttp").copy(address = "cdn.example.invalid")
         val direct = profile("direct", "tcp")
         val preferred = SmartConnectProfileKey.of(cdn)
         val queue = SmartConnectAttemptQueue(

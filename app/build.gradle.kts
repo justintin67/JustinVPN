@@ -34,8 +34,8 @@ android {
         applicationId = "com.aistudio.vpn.vpxyzt"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("JUSTIN_RELEASE_VERSION_CODE").orNull?.toIntOrNull() ?: 7
-        versionName = providers.gradleProperty("JUSTIN_RELEASE_VERSION_NAME").orNull ?: "1.0.6"
+        versionCode = providers.gradleProperty("JUSTIN_RELEASE_VERSION_CODE").orNull?.toIntOrNull() ?: 13
+        versionName = providers.gradleProperty("JUSTIN_RELEASE_VERSION_NAME").orNull ?: "1.0.12"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         for (key in listOf("JUSTIN_ACCOUNT_API", "JUSTIN_CATALOG_SIGNER", "JUSTIN_BOT_URL")) {
             buildConfigField("String", key, buildStringLiteral(providers.gradleProperty(key).orNull.orEmpty()))
@@ -71,8 +71,9 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     doFirst {
         if (!requireAccount || accountApiAddress.isBlank() ||
             providers.gradleProperty("JUSTIN_PUBLIC_RELEASE").orNull != "true" ||
-            (providers.gradleProperty("JUSTIN_RELEASE_VERSION_CODE").orNull?.toIntOrNull() ?: 0) < 2) {
-            throw GradleException("Configure your own endpoints locally as documented in docs/BUILD.md.")
+            providers.gradleProperty("JUSTIN_RELEASE_VERSION_CODE").orNull != "13" ||
+            providers.gradleProperty("JUSTIN_RELEASE_VERSION_NAME").orNull != "1.0.12") {
+            throw GradleException("Configure your own endpoints locally as documented in docs/BUILD.md; use version 1.0.12 (13).")
         }
         val botUrl = providers.gradleProperty("JUSTIN_BOT_URL").orNull.orEmpty()
         if (!Regex("https://t\\.me/[A-Za-z][A-Za-z0-9_]{4,31}").matches(botUrl)) {
@@ -82,6 +83,15 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
             !providers.gradleProperty("JUSTINVPN_SUB_URL").orNull.isNullOrBlank()) {
             throw GradleException("A public release must not contain a shared subscription URL.")
         }
+    }
+}
+
+// Test-only, explicitly generated synthetic contract. No production endpoint is used.
+val syntheticCdnContract = providers.gradleProperty("JUSTIN_CDN_TEST_CONTRACT").orNull
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    if (syntheticCdnContract != null) {
+        inputs.file(syntheticCdnContract)
+        systemProperty("justin.cdn.contract", syntheticCdnContract)
     }
 }
 

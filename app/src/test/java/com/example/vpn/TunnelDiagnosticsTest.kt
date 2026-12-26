@@ -62,7 +62,7 @@ class TunnelDiagnosticsTest {
 
     @Test fun dnsCodecRejectsForgedIdErrorTruncationAndMalformedMessages() {
         val answer = answer(42)
-        assertEquals(listOf("192.0.2.1"), DnsWire.answers(answer, 42))
+        assertEquals(listOf("192.0.2.14"), DnsWire.answers(answer, 42))
         assertThrows(IllegalArgumentException::class.java) { DnsWire.answers(answer, 43) }
         for (flags in listOf(0x0100, 0x8183, 0x8380)) {
             val modified = answer.clone()
@@ -95,7 +95,7 @@ class TunnelDiagnosticsTest {
                     val reply = answer(id)
                     out.writeShort(reply.size); out.write(reply); out.flush()
                 }
-                assertEquals(listOf("192.0.2.1"), result.await())
+                assertEquals(listOf("192.0.2.14"), result.await())
             }
             val stalled = async { checking.dns() }
             withContext(Dispatchers.IO) { listener.accept() }.use { peer ->
@@ -115,7 +115,7 @@ class TunnelDiagnosticsTest {
     private fun answer(id: Int): ByteArray {
         val query = DnsWire.query(id)
         query[2] = 0x81.toByte(); query[3] = 0x80.toByte(); query[7] = 1
-        return query + byteArrayOf(0xc0.toByte(), 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192.toByte(), 0, 2, 1)
+        return query + byteArrayOf(0xc0.toByte(), 12, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192.toByte(), 0, 2, 14)
     }
 
     @Test(timeout = 10_000) fun closingSessionCancelsBothPendingHttpsChecks() = runBlocking<Unit> {
@@ -169,4 +169,51 @@ class TunnelDiagnosticsTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("Fixture")
                 .header("X-Justin-Diagnostics", marker).body(payload.toResponseBody()).build()
         }.build()
+
+    private fun endpoints(primary: Int, secondary: Int, current: () -> Boolean = { true }) =
+        session(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val status = when (request.url.host) {
+                XrayConnectivityProbe.PRIMARY_HOST -> primary
+                XrayConnectivityProbe.FALLBACK_HOST -> secondary
+                else -> throw AssertionError()
+            }
+            if (status == 0) throw java.net.SocketTimeoutException()
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(status)
+                .message("test").body(byteArrayOf().toResponseBody()).build()
+        }.build(), current)
+
+    @Test fun partialReachabilityPreservesTunnelButNotStrictDiagnosis() = runBlocking<Unit> {
+        for (a in listOf(204,503,0)) for (b in listOf(204,503,0)) {
+            endpoints(a,b).use { session ->
+                val expected = listOf(a,b).count { it == 204 }
+                val window = TunnelHealthWindow()
+                repeat(10) { index ->
+                    val count = session.reachableEndpoints()
+                    assertEquals(expected, count)
+                    assertEquals(expected == 0 && index % 2 == 1, window.shouldRetry(count, 7L, true, true))
+                }
+                assertEquals(expected == 2, runCatching { session.latency() }.isSuccess)
+            }
+        }
+    }
+
+    @Test fun staleHealthResultsCannotCountAsOutage() {
+        val session = endpoints(503,503) { false }
+        assertThrows(DiagnosticsFailure::class.java) { runBlocking { session.reachableEndpoints() } }
+        session.close()
+    }
+
+    @Test fun healthMissesCannotCrossNetworkChangeOrDisabledRecovery() {
+        val w = TunnelHealthWindow()
+        assertFalse(w.shouldRetry(0,1,true,true))
+        assertFalse(w.shouldRetry(0,2,true,true))
+        assertFalse(w.shouldRetry(0,2,false,true))
+        assertFalse(w.shouldRetry(0,2,true,true))
+        repeat(5) { assertFalse(w.shouldRetry(0,2,true,false)) }
+        assertFalse(w.shouldRetry(0,2,true,true))
+        assertFalse(w.shouldRetry(1,2,true,true))
+        assertFalse(w.shouldRetry(0,2,true,true))
+        assertTrue(w.shouldRetry(0,2,true,true))
+    }
 }

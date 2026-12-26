@@ -16,6 +16,12 @@ class CustomDomainRulesTest {
             assertNull(it, CustomDomainRules.normalize(it))
         }
     }
+    @Test fun allowsExactlyOneOptionalRootDot() {
+        assertEquals("node.example", CustomDomainRules.normalize(" Node.Example. "))
+        for (invalid in listOf("node.example..", "node.example...", "a..example.", "пример.рф", "K.example"))
+            assertNull(invalid, CustomDomainRules.normalize(invalid))
+    }
+
     @Test fun sortedAndDeduplicated() {
         assertEquals(listOf("a.example.com", "z.example.com"),
             CustomDomainRules.normalizeAll(listOf("z.example.com", "a.example.com", "z.example.com")).toList())

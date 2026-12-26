@@ -46,7 +46,6 @@ internal class ImportedSubscriptions(private val scope: CoroutineScope) {
             loader.downloadForImport(url, managedUrl(context))
         }
         val profiles = SubscriptionRefreshPolicy.reconcile(emptyList(), update)
-        logResult(update, profiles.size)
         if (url == null) {
             val keys = profiles.map(SmartConnectProfileKey::of)
             if (items.any { it.url == null && it.profiles.map(SmartConnectProfileKey::of) == keys }) {
@@ -105,7 +104,6 @@ internal class ImportedSubscriptions(private val scope: CoroutineScope) {
     ): ImportedSubscription {
         val updatedProfiles = SubscriptionRefreshPolicy.reconcile(if (keepMissing) profiles else emptyList(), update)
         if (updatedProfiles.size > ImportedSubscriptionLoader.MAX_PROFILES) fail(ImportError.TOO_LARGE)
-        logResult(update, updatedProfiles.size)
         return copy(
             url = url,
             profiles = updatedProfiles,
@@ -116,12 +114,6 @@ internal class ImportedSubscriptions(private val scope: CoroutineScope) {
 
     private fun managedUrl(context: Context): String? =
         if (BuildConfig.DEBUG) runCatching { ManagedSubscriptionStore(context).load() }.getOrNull() else null
-
-    private fun logResult(update: SubscriptionParseResult, saved: Int) {
-        val reasons = update.issues.take(10).joinToString { "${it.lineNumber}:${it.reason}" }
-        android.util.Log.i("JustinImport", "accepted=${update.profiles.size} saved=$saved " +
-            "unsupported=${update.unsupportedReasons} malformed=${update.issues.size} issues=$reasons")
-    }
 
     private fun SubscriptionParseResult.skippedCount() = unsupportedCount + issues.size
 
@@ -167,7 +159,6 @@ internal class ImportedSubscriptions(private val scope: CoroutineScope) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SubscriptionImportException) {
-                android.util.Log.w("JustinImport", "error=${e.error} ${e.reason}")
                 _state.value = _state.value.copy(error = e.error)
             } catch (_: Exception) {
                 _state.value = _state.value.copy(

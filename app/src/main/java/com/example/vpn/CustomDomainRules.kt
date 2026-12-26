@@ -5,7 +5,9 @@ import java.util.Locale
 /** Explicit hostnames, not URLs, wildcards, CIDRs or IP addresses. */
 object CustomDomainRules {
     fun normalize(input: String): String? {
-        val host = input.trim().trimEnd('.').lowercase(Locale.ROOT)
+        val raw = input.trim()
+        if (raw.any { it.code > 127 }) return null
+        val host = raw.removeSuffix(".").lowercase(Locale.ROOT)
         if (host.length !in 4..253 || host.contains("://") || host.contains('/') || host.contains(':')) return null
         val parts = host.split('.')
         if (parts.size < 2 || parts.any { it.isEmpty() || it.length > 63 }) return null

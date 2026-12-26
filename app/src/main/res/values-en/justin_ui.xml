@@ -147,7 +147,7 @@
     <string name="jv_domain_hint">Applies to all subscriptions, including those with a separate profile. The domain and subdomains are added to bypass rules and go direct even with Smart RU off. Reconnect to apply. Direct connections use your normal network: first check the site with the VPN off. Other site domains, APIs and redirects need separate rules. If the browser hides the destination hostname or keeps an existing connection, a domain rule alone may be insufficient.</string>
     <string name="jv_domain_reconnect_notice">Rules saved. Changes will take effect after reconnecting the tunnel.</string>
     <string name="jv_domain_placeholder">example.com</string>
-    <string name="jv_domain_invalid">Enter a domain without https://, paths or *.</string>
+    <string name="jv_domain_invalid">Enter a hostname without a path or https://. Only one trailing dot is allowed. Use Punycode (xn--) for international domains.</string>
     <string name="jv_domain_add">Add domain</string>
     <string name="jv_domain_remove">Remove</string>
     <string name="jv_connection_picker">Choose a connection</string>

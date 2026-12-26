@@ -42,8 +42,13 @@ import com.example.ui.screens.*
 import com.example.ui.theme.VpnAppTheme
 import com.example.ui.viewmodel.VpnViewModel
 import com.example.vpn.ConnectionTarget
+import com.example.vpn.HomeAction
+import com.example.vpn.homeAction
 import com.example.vpn.GuidedRoute
+import com.example.vpn.PendingConsent
+import com.example.vpn.VpnRuntimeSettings
 import com.example.vpn.target
+import com.example.vpn.afterLocationUpdate
 import androidx.compose.ui.graphics.Brush
 import com.example.vpn.JUSTIN_SOURCE_ID
 import com.example.vpn.JustinAccount
@@ -141,15 +146,21 @@ fun VpnAppRoot(
         }
     }
 
-    LaunchedEffect(beginner, guidedSource, importedSubscriptions.ready, importedSubscriptions.items) {
-        if (beginner && importedSubscriptions.ready && guidedSource != JUSTIN_SOURCE_ID &&
-            importedSubscriptions.items.none { it.id == guidedSource }) {
-            rememberRoute(JUSTIN_SOURCE_ID, GuidedRoute.AUTO)
-        }
-    }
+    // A missing/deleted import must never silently start JustinVPN instead.
     val available = if (guidedSource == JUSTIN_SOURCE_ID) profiles else
         importedSubscriptions.items.firstOrNull { it.id == guidedSource }?.profiles.orEmpty()
+    val verifiedLocations by viewModel.verifiedLocations.collectAsStateWithLifecycle()
+    LaunchedEffect(guidedSource, route, verifiedLocations) {
+        if (route == GuidedRoute.FI &&
+            ConnectionTarget(guidedSource, "FI").afterLocationUpdate(verifiedLocations, verifiedLocations.isNotEmpty()).country == "ES") {
+            route = GuidedRoute.ES
+            prefs.edit().putString("guided_route", route.name).apply()
+        }
+    }
     val guidedTarget = remember(available, guidedSource, route) { route.target(guidedSource, available) }
+    val homeTarget = if (!beginner) selectedTarget.homeSmart()
+        else if (route == GuidedRoute.CDN) ConnectionTarget(guidedSource).homeSmart()
+        else guidedTarget?.homeSmart()
     LaunchedEffect(Unit) {
         viewModel.loadConnectionSources(context)
         if (beginner) viewModel.editRoutingProfile(context, null)
@@ -158,7 +169,7 @@ fun VpnAppRoot(
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             ModePicker(null, {}) { choice ->
                 mode = choice
-                prefs.edit().putString("phone_mode", choice.name).apply()
+                com.example.vpn.VpnRuntimeSettings.changeMode(context, choice == PhoneMode.BEGINNER)
                 if (choice == PhoneMode.BEGINNER) viewModel.editRoutingProfile(context, null)
             }
         }
@@ -205,29 +216,27 @@ fun VpnAppRoot(
 
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var showServerPicker by rememberSaveable { mutableStateOf(false) }
-    var pendingSource by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingCountry by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingProfileKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingAddressCatalog by rememberSaveable { mutableStateOf(false) }
-    var pendingSmart by rememberSaveable { mutableStateOf(false) }
-    var pendingWifi by rememberSaveable { mutableStateOf(false) }
+    var guidedServerList by rememberSaveable { mutableStateOf(false) }
+    var pendingAction by rememberSaveable { mutableStateOf<String?>(null) }
+    fun savePermission(target: ConnectionTarget, wifi: Boolean, smart: Boolean) {
+        pendingAction = PendingConsent(target, wifi, beginner, smart, VpnRuntimeSettings.revision(context),
+            JustinAccount.binding().takeIf { target.sourceId == JUSTIN_SOURCE_ID }).encode()
+    }
     var switchTarget by remember { mutableStateOf<Pair<ConnectionTarget, Boolean>?>(null) }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val target = pendingSource?.let { ConnectionTarget(it, pendingCountry, pendingProfileKey, pendingAddressCatalog) }
-        val smart = pendingSmart
-        val enableWifi = pendingWifi
-        pendingSource = null
-        pendingCountry = null
-        pendingProfileKey = null
-        pendingAddressCatalog = false
-        pendingSmart = false
-        pendingWifi = false
-        if (result.resultCode == Activity.RESULT_OK && target != null) {
-            if (enableWifi) viewModel.setAutoWifi(context, true, target, beginner)
-            else viewModel.startConnection(context, target, forceSmart = smart, guided = beginner)
+        val action = PendingConsent.decode(pendingAction)
+        pendingAction = null
+        if (action != null && action.accepts(result.resultCode == Activity.RESULT_OK &&
+                VpnService.prepare(context) == null, beginner, VpnRuntimeSettings.revision(context)) &&
+                action.sameSession(JustinAccount.binding()) && viewModel.hasCandidates(action.target, beginner)) {
+            if (action.wifi) viewModel.setAutoWifi(context, true, action.target, beginner)
+            else viewModel.startConnection(context, action.target, forceSmart = action.smart, guided = beginner)
+        } else {
+            viewModel.cancelStartup()
+            com.example.vpn.SimpleVpnService.automationFailure(context, "VPN_PERMISSION", false)
         }
     }
 
@@ -236,27 +245,33 @@ fun VpnAppRoot(
             showServerPicker = true
         } else {
             if (!beginner) viewModel.selectTarget(context, target)
+            else if (target.sourceId != guidedSource || target.profileKey != null) rememberRoute(target.sourceId, GuidedRoute.AUTO)
             val permission = VpnService.prepare(context)
             if (permission == null) {
                 viewModel.startConnection(context, target, forceSmart = smart, guided = beginner)
             } else {
-                pendingSource = target.sourceId
-                pendingCountry = target.country
-                pendingProfileKey = target.profileKey
-                pendingAddressCatalog = target.addressCatalog
-                pendingSmart = smart
+                savePermission(target, false, smart)
                 vpnPermissionLauncher.launch(permission)
             }
         }
     }
-    LaunchedEffect(profiles, importedSubscriptions.ready, importedSubscriptions.items, selectedTarget, guidedTarget, beginner) {
+    val failure by com.example.vpn.SimpleVpnService.startFailure.collectAsStateWithLifecycle()
+    failure?.let { rejected ->
+        ConnectionStartFailureDialog(rejected, { com.example.vpn.SimpleVpnService.dismissStartFailure() }) {
+            if (it.canRetry(uiState.status != ConnectionStatus.DISCONNECTED, beginner)) {
+                connect(it.target, it.smart)
+            }
+        }
+    }
+    val managedReady by viewModel.managedStartupReady.collectAsStateWithLifecycle()
+    LaunchedEffect(managedReady, profiles, importedSubscriptions.ready, importedSubscriptions.items, selectedTarget, guidedTarget, beginner) {
         val target = if (beginner) guidedTarget else selectedTarget
-        if (target != null) viewModel.onProfilesReady(context, target, beginner)
+        if (target != null && target.profileKey == null && !target.addressCatalog && pendingAction == null)
+            viewModel.onProfilesReady(context, target, beginner)
     }
     LaunchedEffect(startupConnection) {
         startupConnection?.let { target ->
-            viewModel.consumeStartupConnection()
-            connect(target, true)
+            if (viewModel.consumeStartupConnection(target)) connect(target, true)
         }
     }
     var waitingToSwitch by remember { mutableStateOf<Pair<ConnectionTarget, Boolean>?>(null) }
@@ -267,19 +282,21 @@ fun VpnAppRoot(
             connect(next.first, next.second)
         }
     }
-    val isConnectionActive = uiState.status == ConnectionStatus.CONNECTED ||
+    val waitingForAccess by com.example.vpn.SimpleVpnService.waiting.collectAsStateWithLifecycle()
+    val isConnectionActive = waitingForAccess || uiState.status == ConnectionStatus.CONNECTED ||
         uiState.status == ConnectionStatus.CONNECTING
     val onConnectToggle = {
         viewModel.cancelStartup()
-        if (isConnectionActive) com.example.vpn.SimpleVpnService.stopVpn(context)
-        else if (uiState.status == ConnectionStatus.DISCONNECTED) {
-            if (beginner) {
-                if (guidedTarget == null) showServerPicker = true
-                else if (viewModel.hasCandidates(guidedTarget, guided = true))
-                    connect(guidedTarget, guidedTarget.profileKey == null)
-                else selectedTabIndex = 3
-            } else if (viewModel.hasCandidates(selectedTarget)) connect(selectedTarget, false)
-            else showServerPicker = true
+        when (homeAction(uiState.status, waitingForAccess, pendingAction != null)) {
+            HomeAction.STOP -> {
+                pendingAction = null
+                waitingToSwitch = null
+                switchTarget = null
+                com.example.vpn.SimpleVpnService.stopVpn(context)
+            }
+            HomeAction.START_SMART -> if (homeTarget != null && viewModel.hasCandidates(homeTarget, guided = beginner))
+                connect(homeTarget, true) else { guidedServerList = false; showServerPicker = true }
+            HomeAction.NONE -> Unit
         }
     }
     val shownTarget = activeTarget ?: selectedTarget
@@ -287,7 +304,8 @@ fun VpnAppRoot(
     val shownProfile = if (connected) activeProfile else selectedProfile.takeIf { shownTarget.sourceId == JUSTIN_SOURCE_ID }
     val shownCountry = shownTarget.country
     val sourceName = when {
-        shownCountry != null -> SubscriptionDisplayText.countryName(shownCountry, java.util.Locale.forLanguageTag(language))
+        shownCountry != null -> SubscriptionDisplayText.locationName(shownCountry, java.util.Locale.forLanguageTag(language),
+            listOfNotNull(shownProfile?.label))
         shownTarget.sourceId != JUSTIN_SOURCE_ID ->
             importedSubscriptions.items.find { it.id == shownTarget.sourceId }?.name.orEmpty()
                 .ifBlank { uiText(R.string.jv_sub_untitled) }
@@ -363,13 +381,14 @@ fun VpnAppRoot(
                     DiagnosticsScreen(uiState, viewModel::runSpeedTest, viewModel::runDiagnostics, pageModifier,
                         onCancel = viewModel::cancelDiagnostics)
                 } else when (selectedTabIndex) {
-                    0 -> HomeScreen(state = uiState, onConnectToggle = onConnectToggle,
-                        onOpenServers = { viewModel.cancelStartup(); showServerPicker = true }, formatDuration = viewModel::formatDuration,
+                    0 -> HomeScreen(state = uiState, waiting = waitingForAccess, onConnectToggle = onConnectToggle,
+                        onOpenServers = { viewModel.cancelStartup(); guidedServerList = false; showServerPicker = true }, formatDuration = viewModel::formatDuration,
                         formatDataVolume = viewModel::formatDataVolume, isDarkTheme = isDarkTheme, modifier = pageModifier,
                         profileLabel = when {
-                            uiState.startupScanRunning -> words("Проверяем узлы перед подключением…", "Checking nodes before connecting…")
                             connected -> actualServer(activeProfile, beginner)
-                            beginner -> route.title()
+                            waitingForAccess -> words("Ожидание восстановления VPN. Нажмите для отмены", "Waiting to reconnect VPN. Press to cancel")
+                            uiState.startupScanRunning -> words("Проверяем узлы перед подключением…", "Checking nodes before connecting…")
+                            beginner -> (if (route == GuidedRoute.CDN) GuidedRoute.AUTO else route).title()
                             else -> sourceName ?: shownProfile?.let { "${it.protocol} · ${it.transport.uppercase()}" }
                         },
                         profileEndpoint = shownProfile?.let { "${it.address}:${it.port}" },
@@ -401,9 +420,7 @@ fun VpnAppRoot(
                                 val permission = VpnService.prepare(context)
                                 if (permission == null) viewModel.setAutoWifi(context, true, target, beginner)
                                 else {
-                                    pendingSource = target.sourceId; pendingCountry = target.country
-                                    pendingProfileKey = target.profileKey; pendingAddressCatalog = target.addressCatalog
-                                    pendingWifi = true
+                                    savePermission(target, true, target.profileKey == null)
                                     vpnPermissionLauncher.launch(permission)
                                 }
                             }
@@ -434,8 +451,16 @@ fun VpnAppRoot(
         }
     if (modeDialog) ModePicker(mode, { modeDialog = false }) { choice ->
         if (choice != mode) {
+            if (choice == PhoneMode.BEGINNER) {
+                rememberRoute(selectedTarget.sourceId, if (selectedTarget.profileKey != null) GuidedRoute.AUTO
+                    else com.example.vpn.guidedCountry(selectedTarget.country) ?: GuidedRoute.AUTO)
+            } else {
+                viewModel.selectTarget(context, (guidedTarget ?: ConnectionTarget(guidedSource, route.name.takeIf {
+                    route == GuidedRoute.ES || route == GuidedRoute.SE || route == GuidedRoute.FI
+                })).homeSmart())
+            }
             mode = choice
-            prefs.edit().putString("phone_mode", choice.name).apply()
+            viewModel.changeMode(context, choice == PhoneMode.BEGINNER)
             viewModel.editRoutingProfile(context, null)
             viewModel.cancelLatencyScan()
             showDiagnostics = false
@@ -445,24 +470,27 @@ fun VpnAppRoot(
         }
         modeDialog = false
     }
-    if (showServerPicker && beginner) {
+    if (showServerPicker && beginner && !guidedServerList) {
         GuidedPicker(guidedSource, available, route, dismiss = { showServerPicker = false },
             select = { choice, target ->
                 showServerPicker = false
-                if (uiState.status == ConnectionStatus.DISCONNECTED) rememberRoute(guidedSource, choice)
+                if (uiState.status == ConnectionStatus.DISCONNECTED && !waitingForAccess) rememberRoute(guidedSource, choice)
                 else if (connected && activeTarget != target) switchTarget = target to (target.profileKey == null)
-            }, account = { showServerPicker = false; selectedTabIndex = 3 })
+            }, account = { showServerPicker = false; selectedTabIndex = 3 },
+            servers = { guidedServerList = true; showServerPicker = true })
     } else if (showServerPicker) {
         ProfileBrowserDialog(title = uiText(R.string.jv_connection_picker),
             onDismiss = { showServerPicker = false }) {
                 val closeThen = LocalModalCloseThen.current
                 ConnectionPickerScreen(
                     viewModel = viewModel, profiles = profiles, selectedProfile = selectedProfile,
-                    onLegacySelect = { profile -> closeThen {
+                    onChoose = { target -> closeThen {
                         viewModel.cancelStartup()
-                        viewModel.selectProfile(context, profile)
+                        if (beginner) rememberRoute(target.sourceId, com.example.vpn.guidedCountry(target.country) ?: GuidedRoute.AUTO)
+                        else viewModel.selectTarget(context, target)
                         showServerPicker = false
                     } },
+                    allowCatalog = !beginner,
                     onConnect = { target, smart -> closeThen {
                         viewModel.cancelStartup()
                         when (uiState.status) {
@@ -472,15 +500,10 @@ fun VpnAppRoot(
                             }
                             ConnectionStatus.DISCONNECTED -> {
                                 showServerPicker = false
-                                connect(target, smart)
+                                if (!waitingForAccess) connect(target, smart)
                             }
                             else -> Unit
                         }
-                    } },
-                    onStop = { closeThen {
-                        viewModel.cancelStartup()
-                        showServerPicker = false
-                        com.example.vpn.SimpleVpnService.stopVpn(context)
                     } },
                     onSubscribe = { closeThen {
                         showServerPicker = false
@@ -522,8 +545,9 @@ fun VpnAppRoot(
                     switchTarget = null
                     showServerPicker = false
                     if (beginner) rememberRoute(target.sourceId, when {
-                        target.profileKey != null -> GuidedRoute.CDN
+                        target.profileKey != null -> GuidedRoute.AUTO
                         target.country == "SE" -> GuidedRoute.SE
+                        target.country == "ES" -> GuidedRoute.ES
                         target.country == "FI" -> GuidedRoute.FI
                         else -> GuidedRoute.AUTO
                     })

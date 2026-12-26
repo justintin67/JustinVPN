@@ -21,12 +21,17 @@ internal fun diagnosticMessage(code: String): String = when (code) {
     "NO_MEASUREMENT_SERVER" -> words("Адрес сервиса измерения скорости не задан в этой сборке. DNS и узлы проверяются отдельно.", "This build has no measurement server configured. DNS and node checks remain available.")
     "MEASUREMENT_NOT_DEPLOYED" -> words("Сервер измерения скорости вернул HTTP 404. Требуется подключить серверный модуль диагностики. HTTPS, DNS и узлы проверяются отдельно.", "The measurement server returned HTTP 404. Its diagnostics module must be deployed. HTTPS, DNS and node checks remain available.")
     "BACKGROUND_START_DENIED" -> words("Android не разрешил фоновый запуск. Откройте приложение и включите настройку снова.", "Android denied background startup. Open the app and enable the setting again.")
+    "VPN_PERMISSION" -> words("VPN не запущен. Для подключения нужно разрешение Android. Повторите вручную.", "VPN did not start. Grant Android VPN permission and retry manually.")
+    "VERIFY_ACCOUNT" -> words("Проверьте доступ в аккаунте и заново выберите подключение.", "Check account access and select the connection again.")
+    "PARTIAL_SUBSCRIPTION" -> words("Получена часть подписки. Сохранены предыдущие профили. Обновите список ещё раз.", "Partial subscription. Previous profiles retained. Refresh again.")
+    "WIFI_RESELECT" -> words("После обновления выберите профиль и включите автоподключение в Wi-Fi заново.", "After updating, select a profile and enable Wi-Fi auto-connect again.")
     "SELECT_PROFILE_FIRST" -> words("Сначала выберите доступный профиль и разрешите VPN.", "Select an available profile and grant VPN consent first.")
     "MANUAL_ONLY_PROFILE" -> words("Для автоподключения выберите обычный профиль. Узлы БС и каталог адресов запускаются вручную.", "Select a regular profile for automation. Bypass nodes and address catalogs are started manually.")
     "STORAGE_ERROR" -> words("Не удалось сохранить настройку. Попробуйте ещё раз.", "Could not save this setting. Try again.")
     "DNS_OK" -> words("Резолвер ответил через туннель. Это проверка доступности DNS, не тест всех возможных утечек.", "Resolver replied through the tunnel. This checks DNS reachability, not every possible leak.")
     "DNS_FAILED" -> words("Нет корректного DNS-ответа через туннель. Возможны таймаут или запрет DNS/TCP у узла.", "No valid DNS reply through the tunnel. The node may have timed out or blocked DNS/TCP.")
     "HTTPS_OK" -> words("Два независимых HTTPS-адреса ответили через активный VPN.", "Two independent HTTPS origins replied through the active VPN connection.")
+    "CONNECTION_UNVERIFIED" -> words("Не удалось подтвердить соединение. Повторы остановлены. Выберите профиль или запустите Smart Connect снова.", "The connection could not be verified. Retries stopped. Choose a profile or start Smart Connect again.")
     "HTTPS_FAILED" -> words("HTTPS-проверка через туннель не завершилась успешно.", "HTTPS check through the tunnel did not succeed.")
     "VERIFIED_HTTPS" -> words("HTTPS через узел подтверждён", "HTTPS through this node verified")
     "NO_RESPONSE_6S" -> words("Нет ответа за 6 секунд; это не доказывает постоянную недоступность.", "No response within 6 seconds; this does not prove a permanent outage.")
@@ -126,4 +131,24 @@ private fun DiagnosticsRunButton(busy: Boolean, onRun: () -> Unit) {
     OutlinedButton(onClick = onRun, enabled = !busy, modifier = Modifier.fillMaxWidth().auraTouch(!busy)) {
         Text(words("Проверить HTTPS, DNS и узлы", "Check HTTPS, DNS and nodes"))
     }
+}
+
+@Composable
+internal fun ConnectionStartFailureDialog(
+    failure: com.example.vpn.StartFailure,
+    onDismiss: () -> Unit,
+    retry: (com.example.vpn.StartFailure) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(words("VPN не запущен", "VPN did not start")) },
+        text = { Text(if (!failure.retryable) diagnosticMessage(failure.reason) else words(
+            "Android не разрешил запуск службы или служба недоступна. Оставьте приложение открытым и повторите попытку. Если ошибка повторится, проверьте разрешение VPN и ограничения фоновой работы.",
+            "Android refused the service start or the service is unavailable. Keep the app open and retry. If this persists, check VPN permission and background restrictions."
+        )) },
+        confirmButton = {
+            if (failure.retryable) TextButton(onClick = { onDismiss(); retry(failure) }) { Text(words("Повторить", "Retry")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(words("Закрыть", "Close")) } }
+    )
 }

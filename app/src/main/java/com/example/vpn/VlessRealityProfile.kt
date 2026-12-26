@@ -37,7 +37,10 @@ data class VlessRealityProfile(
     val vmessCipher: String = "auto",
     val xhttpTuning: String = "",
     // Optional origin-to-client VLESS Encryption, including across a TLS-terminating CDN.
-    val vlessEncryption: String = "none"
+    val vlessEncryption: String = "none",
+    val policyConflict: Boolean = false,
+    // Derived only from a device-bound subscription. Not part of transport identity.
+    val managedRegion: String? = null
 ) {
     override fun toString() = "VlessRealityProfile(transport=$transport)"
 }

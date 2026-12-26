@@ -36,13 +36,13 @@ class SmartConnectProfileOrderTest {
 
     @Test
     fun excludesCdnEndpointsAndRendererLabelsFromAutomaticOrder() {
-        val edge = "just.example.invalid"
+        val edge = "cdn.example.invalid"
         val direct = profile("direct.example", "xhttp").copy(security = StreamSecurity.TLS)
-        val byAddress = direct.copy(address = "JUST.example.invalid.")
+        val byAddress = direct.copy(address = "CDN.EXAMPLE.INVALID.")
         val bySni = direct.copy(serverName = edge)
         val byHost = direct.copy(xhttpHost = edge)
         val byLabel = direct.copy(label = "cc=SE|JustinVPN CDN packet-up")
-        val similarHost = direct.copy(address = "just.example.invalid.example")
+        val similarHost = direct.copy(address = "cdn.example.invalid.example")
         val similarLabel = direct.copy(label = "JustinVPN CDNs are explained here")
 
         val ordered = SmartConnectProfileOrder.order(

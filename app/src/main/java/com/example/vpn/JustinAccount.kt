@@ -27,6 +27,9 @@ import java.util.concurrent.TimeUnit
 
 internal class JustinAccountError(val status: Int) : IOException("Account request failed: HTTP $status")
 
+private class ChangedAccount : IOException()
+private class InvalidAccountPayload : IOException()
+
 internal object JustinAccountApi {
     private val base = BuildConfig.JUSTIN_ACCOUNT_API.toHttpUrlOrNull()?.takeIf {
         it.isHttps && it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null
@@ -48,7 +51,7 @@ internal object JustinAccountApi {
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw JustinAccountError(response.code)
             val source = checkNotNull(response.body).source()
-            if (source.request(limit + 1)) throw IOException("Account response too large")
+            if (source.request(limit + 1)) throw InvalidAccountPayload()
             source.readUtf8()
         }
     }
@@ -72,16 +75,18 @@ internal object JustinAccount {
     @Volatile private var token: String? = null
     private var rememberedDevice: String? = null
     private var dismissedExpiry: Long = 0
+    private var persistedDenied = false
     private var persistedExpiry: Long = 0
     private var expiryElapsed = 0L
     private var expiryJob: Job? = null
 
-    fun start(context: Context) {
+    private val initialized = kotlinx.coroutines.CompletableDeferred<Unit>()
+    @Synchronized fun start(context: Context) {
         if (this.context != null) return
         this.context = context.applicationContext
         _deviceTrialUsed.value = context.getSharedPreferences(DeviceTrialHistory.PREFERENCES, Context.MODE_PRIVATE)
             .getBoolean(DeviceTrialHistory.USED, false)
-        if (!JustinAccountApi.available) return
+        if (!JustinAccountApi.available) { initialized.complete(Unit); return }
         scope.launch {
             mutex.withLock {
                 val saved = withContext(Dispatchers.IO) {
@@ -92,8 +97,9 @@ internal object JustinAccount {
                     rememberedDevice = saved.optString("deviceId").takeIf(idPattern::matches)
                     persistedExpiry = saved.optLong("expiry")
                     dismissedExpiry = saved.optLong("dismissedExpiry")
-                    _access.value = JustinAccess(deviceId = rememberedDevice, expiry = persistedExpiry,
-                        requiresVerification = rememberedDevice != null)
+                    persistedDenied = saved.optBoolean("denied")
+                    _access.value = JustinAccess(denied = persistedDenied, deviceId = rememberedDevice, expiry = persistedExpiry,
+                        requiresVerification = rememberedDevice != null && !persistedDenied)
                 }
                 if (token == null) {
                     token = withContext(Dispatchers.IO) {
@@ -101,6 +107,7 @@ internal object JustinAccount {
                     }
                 }
             }
+            initialized.complete(Unit)
             while (true) {
                 checkStatus()
                 delay(CHECK_MS)
@@ -112,7 +119,23 @@ internal object JustinAccount {
         scope.launch { checkStatus() }
     }
 
-    suspend fun refresh(): Boolean = checkStatus()
+    suspend fun refresh(): Boolean = withContext(Dispatchers.Main.immediate) {
+        initialized.await()
+        checkStatus()
+    }
+
+    // A token change invalidates all old managed automatic intents, even on the same handset.
+    private fun invalidatePreviousGrant() {
+        context?.getSharedPreferences("justinvpn_runtime_v1", Context.MODE_PRIVATE)
+            ?.edit()?.putString("session_epoch", java.util.UUID.randomUUID().toString())?.apply()
+    }
+    fun binding(): String? {
+        val state = access.value
+        val owner = state.deviceId ?: return null
+        val credential = token ?: return null
+        val epoch = context?.getSharedPreferences("justinvpn_runtime_v1", Context.MODE_PRIVATE)?.getString("session_epoch", "").orEmpty()
+        return SmartConnectProfileKey.hashFields(listOf("resume-v1", owner, credential, epoch))
+    }
 
     fun credential(deviceId: String): String? = token.takeIf { access.value.deviceId == deviceId }
 
@@ -131,11 +154,12 @@ internal object JustinAccount {
             val deviceId = response.getString("deviceId")
             require(idPattern.matches(deviceId))
             val expiry = response.getLong("expireDateTimestamp")
-            writeSession(newToken, deviceId, expiry, if (rememberedDevice == deviceId) dismissedExpiry else 0)
+            writeSession(newToken, deviceId, expiry, if (rememberedDevice == deviceId) dismissedExpiry else 0, false)
             pending.delete()
             Activation(newToken, deviceId, expiry)
         }.let { activation ->
             if (rememberedDevice != activation.id) dismissedExpiry = 0
+            persistedDenied = false
             expiryElapsed = 0L
             token = activation.token
             rememberedDevice = activation.id
@@ -170,12 +194,15 @@ internal object JustinAccount {
                 JSONObject(JustinAccountApi.request("subscription/status", current))
             }
             val device = data.getString("deviceId")
-            require(idPattern.matches(device) && (rememberedDevice == null || device == rememberedDevice))
+            require(idPattern.matches(device))
+            if (ConnectionPolicy.changedAccount(rememberedDevice, device)) throw ChangedAccount()
             val expiry = data.getLong("expireDateTimestamp")
             val remaining = (expiry - data.getLong("serverTime")).coerceIn(0L, 10L * 365 * 86400) * 1000
             val active = data.getBoolean("isActive") && remaining > 0
+            if (!active && !persistedDenied) invalidatePreviousGrant()
             expiryElapsed = start + remaining
-            if (persistedExpiry != expiry || rememberedDevice != device) {
+            if (persistedExpiry != expiry || rememberedDevice != device || persistedDenied != !active) {
+                persistedDenied = !active
                 readIfAvailable {
                     withContext(Dispatchers.IO) {
                         writeSession(current, device, expiry, dismissedExpiry)
@@ -184,6 +211,10 @@ internal object JustinAccount {
                 }
                 rememberedDevice = device
                 persistedExpiry = expiry
+            }
+            if (!active) {
+                _access.value = JustinAccess(deviceId = device, expiry = expiry,
+                    expired = remaining == 0L, denied = true)
             }
             val facts = AccountStatusDetails.fromJson(data)
             if (DeviceTrialHistory.rememberUsed(_deviceTrialUsed.value, facts)) {
@@ -201,7 +232,9 @@ internal object JustinAccount {
                 deviceId = rememberedDevice,
                 expiry = expiry,
                 plan = data.optString("planName"),
+                denied = !active,
                 active = active,
+                subscriptionDeadline = expiryElapsed,
                 deadline = if (active) minOf(expiryElapsed, start + MAX_LEASE_MS) else 0,
                 expired = remaining == 0L,
                 details = facts,
@@ -214,9 +247,12 @@ internal object JustinAccount {
         } catch (e: Exception) {
             val reason = if (e is JustinAccountError) "HTTP_${e.status}" else SafeDiagnostics.failureReason(e)
             android.util.Log.w("JustinAccount", "Status refresh failed; reason=$reason")
-            if (e is JustinAccountError && e.status == 401) {
+            if (e is ChangedAccount || (e is JustinAccountError && ConnectionPolicy.failure(e.status))) {
+                invalidatePreviousGrant()
                 token = null
+                persistedDenied = true
                 if (rememberedDevice != null) {
+                    _access.value = JustinAccess()
                     rememberedDevice = null
                     persistedExpiry = 0L
                     dismissedExpiry = 0L
@@ -226,7 +262,9 @@ internal object JustinAccount {
                     _notification.value = false
                 }
             } else {
-                _access.value = _access.value.afterVerificationFailure()
+                _access.value = _access.value.afterVerificationFailure(
+                    offline = e is IOException && e !is InvalidAccountPayload && e !is JustinAccountError && e !is javax.net.ssl.SSLException
+                )
             }
             updateTime()
             return false
@@ -239,6 +277,7 @@ internal object JustinAccount {
         val expired = state.expired || (expiryElapsed > 0 && now >= expiryElapsed) ||
             (expiryElapsed == 0L && state.expiry > 0 && System.currentTimeMillis() / 1000 >= state.expiry)
         if (expired || state.active && now >= state.deadline) {
+            if (expired && !state.expired) invalidatePreviousGrant()
             val expiry = state.expiry.takeIf { it > 0 } ?: persistedExpiry
             _access.value = state.afterTimeUpdate(now, expired).copy(expiry = expiry)
             if (expired && expiry > dismissedExpiry) _notification.value = true
@@ -273,9 +312,9 @@ internal object JustinAccount {
     private fun newToken(): String = ByteArray(32).also(SecureRandom()::nextBytes)
         .joinToString("") { "%02x".format(it) }
 
-    private fun writeSession(value: String, device: String?, expiry: Long, dismissed: Long) {
+    private fun writeSession(value: String, device: String?, expiry: Long, dismissed: Long, denied: Boolean = persistedDenied) {
         val data = JSONObject().put("token", value).put("deviceId", device).put("expiry", expiry)
-            .put("dismissedExpiry", dismissed)
+            .put("dismissedExpiry", dismissed).put("denied", denied)
         accountFile().write(data.toString().toByteArray(Charsets.UTF_8))
     }
 
@@ -301,4 +340,3 @@ internal class ManagedProfileCache(context: Context) {
         file.write(data.toString().toByteArray(Charsets.UTF_8))
     }
 }
-

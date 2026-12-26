@@ -7,7 +7,7 @@ class GuidedModeTest {
     private val se = VlessRealityProfile("test", "se.example.invalid", 443, "chrome",
         publicKey = "demo", shortId = "", serverName = "example.org", spiderX = "")
     private val fi = se.copy(address = "fi.example.invalid", label = "cc=FI|Helsinki")
-    private val cdn = se.copy(address = "just.example.invalid", security = StreamSecurity.TLS,
+    private val cdn = se.copy(address = "cdn.example.invalid", security = StreamSecurity.TLS,
         transport = "xhttp", label = "cc=SE|JustinVPN CDN")
     private val all = listOf(cdn, fi, se)
 
@@ -22,7 +22,7 @@ class GuidedModeTest {
     }
 
     @Test fun explicitCdnUsesItsRealKey() {
-        assertEquals(ConnectionTarget(JUSTIN_SOURCE_ID, "SE", SubscriptionRefreshPolicy.selectionKey(cdn)),
+        assertEquals(ConnectionTarget(JUSTIN_SOURCE_ID, "SE", SubscriptionRefreshPolicy.choiceKey(cdn)),
             GuidedRoute.CDN.target(JUSTIN_SOURCE_ID, all))
         assertNull(GuidedRoute.AUTO.target(JUSTIN_SOURCE_ID, listOf(cdn)))
     }

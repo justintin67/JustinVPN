@@ -30,20 +30,21 @@ internal fun PhoneMode.label() = if (this == PhoneMode.PRO)
 @Composable
 internal fun GuidedRoute.title() = when (this) {
     GuidedRoute.AUTO -> "Smart Connect"
-    GuidedRoute.SE -> words("Швеция", "Sweden")
-    GuidedRoute.FI -> words("Финляндия", "Finland")
+    GuidedRoute.SE -> words("🇸🇪 Швеция", "🇸🇪 Sweden")
+    GuidedRoute.ES -> words("🇪🇸 Испания", "🇪🇸 Spain")
+    GuidedRoute.FI -> words("🇫🇮 Финляндия", "🇫🇮 Finland")
     GuidedRoute.CDN -> words("Обход №1 БС", "Bypass #1")
 }
 
 @Composable
 internal fun actualServer(profile: VlessRealityProfile?, beginner: Boolean): String {
     if (profile == null) return words("Уточняем сервер…", "Checking server…")
-    val country = profile.countryHint()?.let {
-        SubscriptionDisplayText.countryName(it, Locale.forLanguageTag(LocalUiLanguage.current))
+    val country = profile.shownCountry()?.let {
+        SubscriptionDisplayText.badge(it, Locale.forLanguageTag(LocalUiLanguage.current))
     }
     val name = if (SmartConnectProfileOrder.isCdnProfile(profile))
         listOfNotNull(GuidedRoute.CDN.title(), country).joinToString(" · ")
-    else country ?: words("Сервер подписки", "Subscription server")
+    else country ?: words("Страна не указана", "Country not specified")
     return if (beginner) name else "$name · ${profile.protocol} / ${profile.transport.uppercase()} · ${profile.security}"
 }
 
@@ -76,11 +77,13 @@ internal fun ModePicker(current: PhoneMode?, onDismiss: () -> Unit, choose: (Pho
 
 @Composable
 internal fun GuidedPicker(source: String, available: List<VlessRealityProfile>, selected: GuidedRoute,
-    dismiss: () -> Unit, select: (GuidedRoute, ConnectionTarget) -> Unit, account: () -> Unit) {
+    dismiss: () -> Unit, select: (GuidedRoute, ConnectionTarget) -> Unit, account: () -> Unit, servers: () -> Unit = {}) {
     GlassDialog(words("Выбор подключения", "Choose connection"), dismiss) {
         val closeThen = LocalModalCloseThen.current
-        val choices = remember(source, available) {
-            GuidedRoute.entries.map { it to it.target(source, available) }
+        val choices = remember(source, available, selected) {
+            GuidedRoute.entries.filterNot { it == GuidedRoute.CDN }.map { it to it.target(source, available) }
+                .filter { (route, target) -> route !in setOf(GuidedRoute.FI, GuidedRoute.ES) ||
+                    target != null || route == selected }
         }
         choices.forEach { (route, target) ->
             val mark = if (selected == route && target != null) "✓  " else ""
@@ -89,6 +92,7 @@ internal fun GuidedPicker(source: String, available: List<VlessRealityProfile>, 
                 { if (target != null) closeThen { select(route, target) } },
                 Modifier.testTag("route_${route.name}"), enabled = target != null)
         }
+        TextButton(onClick = { closeThen(servers) }) { Text(words("Список серверов", "Server list")) }
         if (choices.none { it.second != null }) {
             TextButton(onClick = { closeThen(account) }) { Text(uiText(R.string.jv_account)) }
         }

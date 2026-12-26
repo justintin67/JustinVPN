@@ -19,7 +19,7 @@ internal class ManagedSubscriptionStore(context: Context) {
             }
             val uri = runCatching { URI(text) }.getOrNull()
             if (uri?.scheme?.equals("https", true) != true || uri.host.isNullOrBlank() ||
-                uri.rawUserInfo != null || uri.rawFragment != null || uri.port !in -1..65535 || uri.port == 0
+                !ManagedFeedOrigin.accepts(text)
             ) throw SubscriptionImportException(ImportError.INVALID_URL)
             return uri.toASCIIString()
         }

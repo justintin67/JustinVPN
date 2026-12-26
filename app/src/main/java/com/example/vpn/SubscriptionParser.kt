@@ -15,7 +15,14 @@ object SubscriptionParser {
         return parseResult(content).profiles
     }
 
-    fun parseResult(content: String, thirdParty: Boolean = false): SubscriptionParseResult {
+    fun parseResult(content: String, thirdParty: Boolean = false): SubscriptionParseResult =
+        parseLines(content, thirdParty, account = false, confirmed = false)
+
+    internal fun parseAccount(content: String, url: String): SubscriptionParseResult =
+        parseLines(content, thirdParty = false, account = true, confirmed = ManagedLocation.trusted(url))
+
+    private fun parseLines(content: String, thirdParty: Boolean, account: Boolean, confirmed: Boolean): SubscriptionParseResult {
+        var incomplete = false
         val normalized = decodeSubscriptionContent(content, thirdParty)
         val profiles = mutableListOf<VlessRealityProfile>()
         val issues = mutableListOf<SubscriptionIssue>()
@@ -24,7 +31,11 @@ object SubscriptionParser {
         fun skip(reason: String) { unsupported[reason] = (unsupported[reason] ?: 0) + 1 }
 
         normalized.lineSequence().forEachIndexed { index, line ->
-            val uri = line.trim()
+            val raw = line.trim()
+            // Some panels do not percent-escape the display fragment. Never repair the transport URI.
+            val uri = if (confirmed && '#' in raw && raw.length <= 8192) {
+                raw.substringBefore('#') + "#" + raw.substringAfter('#').replace(" ", "%20").replace("|", "%7C")
+            } else raw
             if (uri.isEmpty() || uri.startsWith("#") || !seen.add(uri)) return@forEachIndexed
             val vless = uri.startsWith("vless://", ignoreCase = true)
             val vmess = thirdParty && uri.startsWith("vmess://", ignoreCase = true)
@@ -32,6 +43,7 @@ object SubscriptionParser {
                 if (OTHER_PROTOCOL.matchesAt(uri, 0) ||
                     thirdParty && (EXTERNAL_SCHEME.matchesAt(uri, 0) || uri.startsWith("://routing/"))
                 ) {
+                    if (account && !knownHy2(uri)) incomplete = true
                     skip("FORMAT")
                 } else {
                     issues += SubscriptionIssue(index + 1, SubscriptionIssue.Reason.INVALID_LINE)
@@ -49,10 +61,18 @@ object SubscriptionParser {
                     else -> VlessUriParser.parse(uri, thirdParty)
                 }
                 if (profile == null) {
+                    if (account) incomplete = true
                     skip(reason ?: "VMESS_OPTIONS")
                 } else {
                     require(VlessProfileValidator.isValid(profile))
-                    profiles += profile
+                    if (confirmed) {
+                        val fragment = java.net.URI(uri).fragment.orEmpty()
+                        // Never let truncation or formatting controls erase contradictory evidence.
+                        val normalized = if (fragment.trim() != profile.label || '\uFFFD' in fragment)
+                            profile.copy(policyConflict = true) else ManagedLocation.classify(profile)
+                        if (normalized.policyConflict) incomplete = true
+                        profiles += normalized
+                    } else profiles += profile
                 }
             } catch (_: IllegalArgumentException) {
                 issues += SubscriptionIssue(index + 1, invalid)
@@ -60,9 +80,14 @@ object SubscriptionParser {
                 issues += SubscriptionIssue(index + 1, invalid)
             }
         }
-        return SubscriptionParseResult(profiles, issues, unsupported.values.sum(), unsupported)
+        return SubscriptionParseResult(profiles, issues, unsupported.values.sum(), unsupported, confirmed, incomplete)
     }
 
+    private fun knownHy2(uri: String): Boolean {
+        if (uri.length > 8192 || !(uri.startsWith("hy2://", true) || uri.startsWith("hysteria2://", true))) return false
+        val parsed = runCatching { java.net.URI(uri) }.getOrNull() ?: return false
+        return !parsed.rawUserInfo.isNullOrBlank() && !parsed.host.isNullOrBlank() && parsed.port in 1..65535
+    }
     private val EXTERNAL_SCHEME = Regex("(?i)[a-z][a-z0-9+.-]{0,31}://")
     private val OTHER_PROTOCOL = Regex("(?i)(ss|ssr|vmess|trojan|hysteria2?|hy2|tuic|wireguard|amneziawg|socks5?|anytls)://")
 

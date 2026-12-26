@@ -47,8 +47,8 @@ fun SettingsScreen(
                     "Connects the selected subscription when Wi-Fi gains internet access. Uses a foreground notification. Manual disconnect pauses until Wi-Fi reconnects. An active VPN remains connected when Wi-Fi is lost. Reopen after force-stop; device restrictions can affect restart after reboot."),
                 state.autoConnectWifi, onToggleAutoConnect, helpOnTitle = true)
             GlassToggle(words("Восстанавливать соединение", "Reconnect automatically"),
-                words("Проверяет активный туннель каждые 30 секунд. После двух ошибок заново подключается с паузой до 60 секунд. Ручное отключение прекращает повторы. Постоянная VPN Android действует независимо.",
-                    "Checks the active tunnel every 30 seconds. After two failures reconnects with backoff up to 60 seconds. Manual disconnect stops retries. Android always-on operates independently."),
+                words("Проверяет активный туннель каждые 30 секунд. Если оба адреса не ответили успешно два раза подряд в одной сети, повторяет подключение с паузой до 60 секунд. Одного успешного ответа достаточно, чтобы сохранить туннель. Ручное отключение прекращает повторы. Постоянная VPN Android действует независимо.",
+                    "Checks the active tunnel every 30 seconds. Reconnects with backoff up to 60 seconds if both checks fail twice in a row on the same network. One successful response keeps the tunnel active. Manual disconnect stops retries. Android always-on operates independently."),
                 state.reconnectEnabled, onToggleReconnect, helpOnTitle = true)
             state.settingsError?.let { GlassSubtitle(diagnosticMessage(it)) }
         }

@@ -24,7 +24,7 @@ EXAMPLE_NETWORKS = tuple(ipaddress.ip_network(n) for n in ('192.0.2.0/24', '198.
 ROOT_FILES = {'README.md', 'CONTRIBUTING.md', 'SECURITY.md', '.gitignore', '.gitattributes',
               'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', 'PUBLICATION-MANIFEST.json', 'index.html'}
 SYNTHETIC_KEYS = {'fixture', 'test', 'demo', 'demo-key', 'test-key', 'new-key', 'changed',
-                  'testPublicKey', 'new-test-key', 'test-public-key', 'xhttp-test-key',
+                  'rotated', 'second', 'third', 'obsolete', 'testPublicKey', 'new-test-key', 'test-public-key', 'xhttp-test-key',
                   'xhttp-test-public-key', 'structure-test-key', 'routing-test-key', 'tcp-test-public-key', 'key'}
 
 

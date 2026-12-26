@@ -6,8 +6,10 @@ package com.example.vpn
  * success wins ties. With no history, XHTTP comes first in subscription order.
  */
 internal object SmartConnectProfileOrder {
-    private const val CDN_HOST = "just.example.invalid"
+    private const val CDN_HOST = "cdn.example.invalid"
     private const val CDN_LABEL = "JustinVPN CDN"
+
+    fun manualOnly(profile: VlessRealityProfile) = profile.policyConflict || isCdnProfile(profile)
 
     fun isCdnProfile(profile: VlessRealityProfile): Boolean {
         val name = SubscriptionDisplayText.profileName(profile.label)
@@ -31,7 +33,7 @@ internal object SmartConnectProfileOrder {
         measuredDelays: Map<String, Long> = emptyMap(),
         preferLowestDelay: Boolean = false
     ): List<VlessRealityProfile> = profiles.withIndex()
-        .filter { !isCdnProfile(it.value) && VlessProfileValidator.isValid(it.value) }
+        .filter { !manualOnly(it.value) && VlessProfileValidator.isValid(it.value) }
         .map { it to SmartConnectProfileKey.of(it.value) }
         .sortedWith(
             compareBy<Pair<IndexedValue<VlessRealityProfile>, String>> { (_, key) ->

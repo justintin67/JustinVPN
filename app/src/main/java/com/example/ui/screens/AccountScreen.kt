@@ -102,7 +102,7 @@ fun AccountScreen(
                 allowed && access.details.planKind == AccountPlanKind.TRIAL -> R.string.jv_trial_active
                 allowed && access.details.planKind == AccountPlanKind.TEST -> R.string.jv_test_active
                 allowed -> R.string.jv_account_active
-                access.deviceId != null && !access.expired && access.expiry > 0 -> R.string.jv_account_status_unavailable
+                access.verificationPending -> R.string.jv_account_status_unavailable
                 else -> R.string.jv_account_import_only
             }
             GlassSubtitle(uiText(statusLabel))
@@ -112,9 +112,15 @@ fun AccountScreen(
                 }
             }
         }
+        if (access.denied && !access.expired) {
+            GlassSubtitle(words("Сервер подтвердил, что доступ отключён.", "The server confirmed that access is disabled."))
+        }
         if (access.verificationPending) {
             GlassCard {
-                GlassSubtitle(uiText(R.string.jv_account_verification_unavailable))
+                GlassSubtitle(if (access.verificationOffline) words(
+                    "Не удалось связаться с сервисом аккаунта. Проверьте сеть и обновите данные. Срок доступа не продлевается автоматически.",
+                    "Could not reach the account service. Check the network and refresh your account. Access is not extended automatically."
+                ) else uiText(R.string.jv_account_verification_unavailable))
             }
         }
         SectionLabel(uiText(R.string.jv_subscription))
@@ -305,6 +311,10 @@ private fun AccessCodeDialog(onDismiss: () -> Unit) {
     }
     GlassDialog(uiText(R.string.jv_access_code), { if (!working) onDismiss() }, secure = true) {
         GlassSubtitle(uiText(R.string.jv_code_hint))
+        GlassSubtitle(words(
+            "При входе сервис свяжет аккаунт с ключом установки. Для подписки передаётся идентификатор устройства (HWID). Код входа не передавайте поддержке.",
+            "Sign-in links this installation’s key to your account. Subscription requests include a device ID (HWID). Never send sign-in codes to support."
+        ))
         if (!available) GlassSubtitle(uiText(R.string.jv_account_update_required))
         OutlinedTextField(code, { if (it.length <= 128) { code = it; error = null } },
             modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !working && available,
@@ -350,5 +360,3 @@ private fun SupportDialog(onDismiss: () -> Unit) {
         }
     }
 }
-
-
