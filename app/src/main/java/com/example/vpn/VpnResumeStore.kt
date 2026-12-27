@@ -13,6 +13,11 @@ internal class VpnResumeStore(private val context: Context, private val wifi: Bo
         else EncryptedSubscriptionFile(context, "vpn-resume-v1", "justinvpn.resume", 8192)
     fun save(selection: VpnResumeSelection) = synchronized(storageLock) {
         require(!wifi || selection.allowsWifi())
+        if (selection.belongsTo(JUSTIN_SOURCE_ID)) {
+            require(selection.binding != null && selection.binding == JustinAccount.binding() &&
+                JustinAccount.access.value.permits() &&
+                ManagedFeedAuthority.proof(selection.binding) != null)
+        }
         file.write(selection.encode().toByteArray(Charsets.UTF_8))
     }
     fun load(): VpnResumeSelection? = synchronized(storageLock) {
@@ -24,6 +29,14 @@ internal class VpnResumeStore(private val context: Context, private val wifi: Bo
         if (load()?.belongsTo(id) != true) false else { file.delete(); true }
     }
 
+    /** Only managed selection metadata for the revoked session; never touches imported sources. */
+    fun clearManagedBinding(binding: String?, allManaged: Boolean = false): Boolean = synchronized(storageLock) {
+        val saved = load()
+        if (saved?.belongsTo(JUSTIN_SOURCE_ID) == true && (allManaged || saved.binding == binding)) {
+            file.delete(); true
+        } else false
+    }
+
     /** Re-read current profiles/rules and re-authorize the managed account after process death. */
     suspend fun resolve(): VpnConnectionRequest? {
         val saved = withContext(Dispatchers.IO) { load() } ?: throw InvalidResume("SELECT_PROFILE_FIRST")
@@ -32,6 +45,7 @@ internal class VpnResumeStore(private val context: Context, private val wifi: Bo
         val original = saved.target
         val managed = original.sourceId == JUSTIN_SOURCE_ID
         var device: String? = null
+        var managedProof: String? = null
         var complete = false
         val available = if (managed) {
             JustinAccount.start(context.applicationContext)
@@ -44,12 +58,22 @@ internal class VpnResumeStore(private val context: Context, private val wifi: Bo
             val owner = state.deviceId ?: throw InvalidResume("VERIFY_ACCOUNT")
             device = owner
             val token = JustinAccount.credential(owner) ?: throw InvalidResume("VERIFY_ACCOUNT")
-            val info = withContext(Dispatchers.IO) {
-                org.json.JSONObject(JustinAccountApi.request("subscription", token))
+            val binding = saved.binding ?: throw InvalidResume("VERIFY_ACCOUNT")
+            val info = try {
+                withContext(Dispatchers.IO) { org.json.JSONObject(JustinAccountApi.request("subscription", token)) }
+            } catch (e: JustinAccountError) {
+                if (e.suspended) JustinAccount.noteSuspension(owner, binding, e)
+                throw e
             }
             if (!info.getBoolean("isActive")) throw InvalidResume("VERIFY_ACCOUNT")
             val url = ManagedSubscriptionStore.validatedUrl(info.getString("subscriptionUrl"))
-            val update = SubscriptionRepository().loadUpdate(url, compareImport = false, managedDeviceId = owner)
+            val (update, proof) = ManagedFeedAuthority.refresh(binding,
+                { JustinAccount.access.value.permits() && JustinAccount.binding() == binding },
+                { JustinAccount.purgeRetainedGrant(owner, binding) },
+                { JustinAccount.binding() == binding && JustinAccount.access.value.deviceId == owner }) {
+                SubscriptionRepository().loadUpdate(url, compareImport = false, managedDeviceId = owner)
+            }
+            managedProof = proof ?: throw InvalidResume("VERIFY_ACCOUNT")
             complete = update.authoritativeLocation()
             // An incomplete feed may omit a contradictory country or CDN marker.
             val resolved = SubscriptionRefreshPolicy.reconcile(emptyList(), update)
@@ -80,7 +104,7 @@ internal class VpnResumeStore(private val context: Context, private val wifi: Bo
         if (profiles.isEmpty()) throw InvalidResume("SELECT_PROFILE_FIRST")
         if (withContext(Dispatchers.IO) { load() } != saved) return null
         if (managed && (saved.binding != JustinAccount.binding() || !JustinAccount.access.value.permits() ||
-                JustinAccount.access.value.requiresVerification)) return null
+                JustinAccount.access.value.requiresVerification || !ManagedFeedAuthority.permits(saved.binding, managedProof))) return null
         if (target != original) {
             val changed = withContext(Dispatchers.IO) {
                 synchronized(storageLock) {
@@ -94,6 +118,6 @@ internal class VpnResumeStore(private val context: Context, private val wifi: Bo
         return VpnConnectionRequest(resolved, null, profiles, saved.smart,
             VpnRuntimeSettings.rules(context, target.sourceId, saved.guided), managedDevice = device,
             options = VpnRuntimeSettings.load(context).options, guided = saved.guided,
-            revision = saved.revision, binding = saved.binding)
+            revision = saved.revision, binding = saved.binding, managedProof = managedProof)
     }
 }

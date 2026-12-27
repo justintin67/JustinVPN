@@ -22,6 +22,7 @@ import com.example.vpn.AccountStatusDetails
 import com.example.vpn.JustinAccount
 import com.example.vpn.JustinAccountApi
 import com.example.vpn.JustinAccountError
+import com.example.vpn.SupportMail
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -341,7 +342,8 @@ private fun SupportDialog(onDismiss: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf("faq") }
     var expanded by rememberSaveable { mutableStateOf(-1) }
     var question by remember { mutableStateOf("") }
-    var reviewed by remember { mutableStateOf(false) }
+    var mailResult by remember { mutableStateOf<SupportMail.Result?>(null) }
+    val context = LocalContext.current
     GlassDialog(uiText(R.string.jv_support), onDismiss) {
         GlassChoices(listOf("faq" to uiText(R.string.jv_faq), "ask" to uiText(R.string.jv_ask)), tab, { tab = it })
         if (tab == "faq") {
@@ -353,10 +355,27 @@ private fun SupportDialog(onDismiss: () -> Unit) {
                 if (expanded == index) GlassSubtitle(uiText(body))
             }
         } else {
-            OutlinedTextField(question, { question = it.take(2000); reviewed = false }, modifier = Modifier.fillMaxWidth(),
+            OutlinedTextField(question, {
+                question = it.take(SupportMail.MAX_QUESTION_LENGTH)
+                mailResult = null
+            }, modifier = Modifier.fillMaxWidth(),
                 minLines = 3, maxLines = 6, label = { Text(uiText(R.string.jv_message)) })
-            GlassButton(onClick = { reviewed = true }, enabled = question.isNotBlank(), modifier = Modifier.auraTouch(question.isNotBlank())) { Text(uiText(R.string.jv_code_review)) }
-            if (reviewed) GlassSubtitle(uiText(R.string.jv_support_preview))
+            GlassSubtitle(uiText(R.string.jv_support_email_hint, SupportMail.ADDRESS))
+            GlassButton(onClick = {
+                mailResult = SupportMail.open(question) { uri ->
+                    context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse(uri)))
+                }
+            }, enabled = question.isNotBlank(), modifier = Modifier.auraTouch(question.isNotBlank())) {
+                Text(uiText(R.string.jv_support_open_mail))
+            }
+            when (mailResult) {
+                SupportMail.Result.OPENED -> GlassSubtitle(uiText(R.string.jv_support_mail_opened))
+                SupportMail.Result.UNAVAILABLE -> Text(
+                    uiText(R.string.jv_support_mail_unavailable, SupportMail.ADDRESS),
+                    color = MaterialTheme.colorScheme.error
+                )
+                SupportMail.Result.INVALID_QUESTION, null -> Unit
+            }
         }
     }
 }

@@ -110,6 +110,37 @@ object VlessUriParser {
         )
     }
 
+    /** These legacy managed TLS variants are deliberately not connectable by this
+     * client. Parse with the stricter imported TLS validator solely to prove
+     * that skipping one is intentional, never to add it to managed profiles. */
+    internal fun isKnownUnsupportedManagedTls(uri: String): Boolean = runCatching {
+        require(uri.length <= 8192)
+        val parsed = safeUri(uri)
+        require(parsed.rawPath.isNullOrEmpty())
+        val params = parseQuery(parsed.rawQuery, unique = true)
+        require(params["security"].equals("tls", true))
+        val explicitType = params["type"]?.lowercase()
+        require(explicitType in setOf("tcp", "raw", "ws", "grpc"))
+        val transportKeys = when (explicitType) {
+            "ws" -> setOf("path", "host")
+            "grpc" -> setOf("serviceName", "authority", "mode")
+            else -> setOf("headerType")
+        }
+        val allowed = setOf("type", "security", "encryption", "sni", "fp", "alpn", "flow",
+            "allowInsecure", "insecure", "skipCertVerify") + transportKeys
+        require(params.keys.all { it in allowed })
+        require(params.values.all { it.length <= 2048 && it.none(Char::isISOControl) })
+        if (explicitType == "grpc") {
+            require(params["mode"].orEmpty() in setOf("", "gun", "multi"))
+            params["authority"]?.takeIf { it.isNotBlank() }?.let(ImportedTlsSettings::host)
+        }
+        val profile = parse(uri, thirdParty = true)
+        require(VlessProfileValidator.isValid(profile))
+        require(parsed.fragment.orEmpty().trim() == profile.label && '\uFFFD' !in parsed.fragment.orEmpty())
+        require(!ManagedLocation.classify(profile).policyConflict)
+        true
+    }.getOrDefault(false)
+
     private val REALITY_TRANSPORTS = setOf("tcp", "xhttp", "grpc")
 
     internal fun unsupportedReason(uri: String, thirdParty: Boolean): String? {

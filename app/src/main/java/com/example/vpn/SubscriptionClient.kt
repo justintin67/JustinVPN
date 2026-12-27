@@ -69,15 +69,18 @@ class SubscriptionClient(
             connection.connect()
 
             val statusCode = connection.responseCode
-            if (statusCode !in 200..299) {
+            if (hwid != null || statusCode !in 200..299) {
                 val hwidFailure = when {
                     connection.getHeaderField("X-Hwid-Blocked").equals("true", true) -> SubscriptionHwidFailure.BLOCKED
                     connection.getHeaderField("X-Hwid-Max-Devices-Reached").equals("true", true) ||
-                        connection.getHeaderField("X-Hwid-Limit").equals("true", true) -> SubscriptionHwidFailure.LIMIT
+                        (statusCode !in 200..299 && connection.getHeaderField("X-Hwid-Limit").equals("true", true)) -> SubscriptionHwidFailure.LIMIT
+                    // 3X-UI uses X-Hwid-Limit on successful, already registered full slots.
+                    // Only an explicit denial header or the legacy non-success response revokes access.
                     connection.getHeaderField("X-Hwid-Not-Supported").equals("true", true) -> SubscriptionHwidFailure.MISSING
                     else -> SubscriptionHwidFailure.NONE
                 }
-                throw SubscriptionHttpException(statusCode, hwidFailure)
+                if (statusCode !in 200..299 || hwidFailure != SubscriptionHwidFailure.NONE)
+                    throw SubscriptionHttpException(statusCode, hwidFailure)
             }
 
             if (hwid != null && (statusCode != 200 || connection.getHeaderField("Content-Range") != null))

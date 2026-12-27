@@ -57,6 +57,10 @@ internal object VpnRuntimeSettings {
     fun setResumeRequested(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean("resume_requested", false).putBoolean("resume_verified_v2", enabled).apply()
     }
+    /** Native state is unknown: persist disarmed intent before any process recovery. */
+    fun persistNativeDisarm(context: Context, networks: Set<String>): Boolean =
+        prefs(context).edit().putBoolean("resume_requested", false).putBoolean("resume_verified_v2", false)
+            .putStringSet("paused_wifi", networks).commit()
     fun pausedWifi(context: Context): Set<String> =
         prefs(context).getStringSet("paused_wifi", emptySet()).orEmpty().toSet()
     fun setPausedWifi(context: Context, networks: Set<String>) {

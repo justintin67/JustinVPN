@@ -10,6 +10,9 @@
     <string name="jv_done">Done</string>
     <string name="jv_connected">Connected</string>
     <string name="jv_connecting">Connecting…</string>
+    <string name="jv_native_help">VPN shutdown is unconfirmed. Force stop JustinVPN in Android settings and reopen it.</string>
+    <string name="jv_recovery_wait">Waiting to reconnect VPN</string>
+    <string name="jv_native_failed">VPN state unknown</string>
     <string name="jv_disconnecting">Disconnecting…</string>
     <string name="jv_disconnected">VPN is off</string>
     <string name="jv_connect">Connect</string>
@@ -97,7 +100,7 @@
     <string name="jv_sub_download_failed">Your subscription is active, but servers could not be downloaded. Try again; if the error persists, contact support.</string>
     <string name="jv_devices_limit">Device limit: %1$d</string>
     <string name="jv_devices_limit_unlimited">No device limit is configured</string>
-    <string name="jv_devices_registry_hint">These are JustinVPN login registrations, not active VPN connections. Another VPN app, such as Happ, can occupy a separate subscription slot even on the same phone. Contact support to transfer the registration.</string>
+    <string name="jv_devices_registry_hint">These numbers show device registrations for the subscription. Different VPN apps on one phone may occupy multiple slots. This screen does not count concurrent connections.</string>
     <string name="jv_traffic_not_connected">Panel statistics are currently unavailable</string>
     <string name="jv_code_hint">Get a one-time code from the Telegram bot: “App login”. Copy the entire code and paste it here. It expires in 15 minutes.</string>
     <string name="jv_code_show">Show</string>
@@ -122,7 +125,10 @@
     <string name="jv_faq">Frequently asked questions</string>
     <string name="jv_ask">Ask a question</string>
     <string name="jv_message">Your question</string>
-    <string name="jv_support_preview">Support messaging is not connected yet. Your message has not been sent.</string>
+    <string name="jv_support_open_mail">Open email app</string>
+    <string name="jv_support_email_hint">Send the email yourself in your mail app. Address: %1$s. Do not include sign-in codes, passwords or keys.</string>
+    <string name="jv_support_mail_opened">Continue in your mail app. JustinVPN does not send the email automatically.</string>
+    <string name="jv_support_mail_unavailable">Could not open a mail app. Write to %1$s from another device; your question is still here.</string>
     <string name="jv_faq_connect">How do I connect to VPN?</string>
     <string name="jv_faq_connect_answer">Select a profile on Home and tap the connection button. Allow the VPN connection when prompted for the first time.</string>
     <string name="jv_faq_bypass">How do I bypass VPN for applications?</string>

@@ -10,6 +10,9 @@
     <string name="jv_done">Готово</string>
     <string name="jv_connected">Подключено</string>
     <string name="jv_connecting">Подключение…</string>
+    <string name="jv_native_help">Остановку VPN подтвердить не удалось. Принудительно остановите JustinVPN в настройках Android и откройте снова.</string>
+    <string name="jv_recovery_wait">Ожидание восстановления VPN</string>
+    <string name="jv_native_failed">Состояние VPN неизвестно</string>
     <string name="jv_disconnecting">Отключение…</string>
     <string name="jv_disconnected">VPN отключён</string>
     <string name="jv_connect">Подключиться</string>
@@ -97,7 +100,7 @@
     <string name="jv_sub_download_failed">Подписка активна, но загрузить серверы не удалось. Повтори попытку; если ошибка сохраняется, обратись в поддержку.</string>
     <string name="jv_devices_limit">Лимит устройств: %1$d</string>
     <string name="jv_devices_limit_unlimited">Лимит устройств не установлен</string>
-    <string name="jv_devices_registry_hint">Это регистрации для входа в JustinVPN, а не число активных VPN-соединений. Другой VPN-клиент, например Happ, может занимать отдельный слот подписки даже на том же телефоне. Для переноса привязки обратись в поддержку.</string>
+    <string name="jv_devices_registry_hint">Здесь показаны регистрации устройств в подписке. Один телефон с разными VPN-клиентами может занимать несколько мест. Число одновременных подключений здесь не отображается.</string>
     <string name="jv_traffic_not_connected">Данные панели пока недоступны</string>
     <string name="jv_code_hint">Получи одноразовый код в Telegram-боте: «Вход в приложение». Скопируй его целиком и вставь сюда. Код действует 15 минут.</string>
     <string name="jv_code_show">Показать</string>
@@ -122,7 +125,10 @@
     <string name="jv_faq">Частые вопросы</string>
     <string name="jv_ask">Задать вопрос</string>
     <string name="jv_message">Твой вопрос</string>
-    <string name="jv_support_preview">Отправка в поддержку пока не подключена. Сообщение не отправлено.</string>
+    <string name="jv_support_open_mail">Открыть почту</string>
+    <string name="jv_support_email_hint">Письмо отправишь сам в почтовом приложении. Адрес: %1$s. Не указывай коды входа, пароли и ключи.</string>
+    <string name="jv_support_mail_opened">Продолжи в почтовом приложении. JustinVPN не отправляет письмо автоматически.</string>
+    <string name="jv_support_mail_unavailable">Не удалось открыть почтовое приложение. Напиши с другого устройства на %1$s; текст вопроса здесь сохранён.</string>
     <string name="jv_faq_connect">Как подключиться к VPN?</string>
     <string name="jv_faq_connect_answer">На главной выбери профиль и нажми кнопку подключения. При первом запуске разреши создание VPN-подключения.</string>
     <string name="jv_faq_bypass">Как настроить обход для приложений?</string>

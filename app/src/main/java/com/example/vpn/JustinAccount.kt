@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +26,8 @@ import java.io.IOException
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
-internal class JustinAccountError(val status: Int) : IOException("Account request failed: HTTP $status")
+internal class JustinAccountError(val status: Int, val suspended: Boolean = false) :
+    IOException("Account request failed: HTTP $status")
 
 private class ChangedAccount : IOException()
 private class InvalidAccountPayload : IOException()
@@ -49,7 +51,8 @@ internal object JustinAccountApi {
             if (json != null) post(json.toString().toRequestBody("application/json".toMediaType()))
         }.build()
         return client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw JustinAccountError(response.code)
+            if (!response.isSuccessful) throw JustinAccountError(response.code,
+                token != null && GrantRetentionPolicy.isSuspended(response.code, response.header("X-JustinVPN-Device-Status")))
             val source = checkNotNull(response.body).source()
             if (source.request(limit + 1)) throw InvalidAccountPayload()
             source.readUtf8()
@@ -82,6 +85,7 @@ internal object JustinAccount {
 
     private val initialized = kotlinx.coroutines.CompletableDeferred<Unit>()
     @Synchronized fun start(context: Context) {
+        ManagedFeedAuthority.initialize(context.applicationContext)
         if (this.context != null) return
         this.context = context.applicationContext
         _deviceTrialUsed.value = context.getSharedPreferences(DeviceTrialHistory.PREFERENCES, Context.MODE_PRIVATE)
@@ -100,6 +104,11 @@ internal object JustinAccount {
                     persistedDenied = saved.optBoolean("denied")
                     _access.value = JustinAccess(denied = persistedDenied, deviceId = rememberedDevice, expiry = persistedExpiry,
                         requiresVerification = rememberedDevice != null && !persistedDenied)
+                }
+                if (persistedDenied) rememberedDevice?.let {
+                    context.getSharedPreferences("justinvpn_runtime_v1", Context.MODE_PRIVATE)
+                        .edit().putBoolean("managed_cache_require_binding", true).apply()
+                    purgeGrantRecords(it, binding(), allManaged = true)
                 }
                 if (token == null) {
                     token = withContext(Dispatchers.IO) {
@@ -126,8 +135,11 @@ internal object JustinAccount {
 
     // A token change invalidates all old managed automatic intents, even on the same handset.
     private fun invalidatePreviousGrant() {
-        context?.getSharedPreferences("justinvpn_runtime_v1", Context.MODE_PRIVATE)
-            ?.edit()?.putString("session_epoch", java.util.UUID.randomUUID().toString())?.apply()
+        if (context?.getSharedPreferences("justinvpn_runtime_v1", Context.MODE_PRIVATE)
+                ?.edit()?.putString("session_epoch", java.util.UUID.randomUUID().toString())
+                ?.putBoolean("managed_cache_require_binding", true)?.commit() == false) {
+            android.util.Log.w("JustinAccount", "Managed grant retirement persistence pending")
+        }
     }
     fun binding(): String? {
         val state = access.value
@@ -138,6 +150,10 @@ internal object JustinAccount {
     }
 
     fun credential(deviceId: String): String? = token.takeIf { access.value.deviceId == deviceId }
+
+    fun legacyCacheAllowed(): Boolean =
+        context?.getSharedPreferences("justinvpn_runtime_v1", Context.MODE_PRIVATE)
+            ?.getBoolean("managed_cache_require_binding", false) == false
 
     suspend fun activate(code: String) = mutex.withLock {
         val app = checkNotNull(context)
@@ -154,11 +170,21 @@ internal object JustinAccount {
             val deviceId = response.getString("deviceId")
             require(idPattern.matches(deviceId))
             val expiry = response.getLong("expireDateTimestamp")
-            writeSession(newToken, deviceId, expiry, if (rememberedDevice == deviceId) dismissedExpiry else 0, false)
-            pending.delete()
             Activation(newToken, deviceId, expiry)
         }.let { activation ->
-            if (rememberedDevice != activation.id) dismissedExpiry = 0
+            val previousOwner = rememberedDevice
+            val previousBinding = binding()
+            if (previousOwner != null) {
+                // Invalidate old memory and delayed writes BEFORE deleting old records or installing the new session.
+                invalidatePreviousGrant()
+                _access.value = _access.value.copy(active = false, denied = true)
+                purgeGrantRecords(previousOwner, previousBinding, allManaged = true)
+            }
+            if (previousOwner != activation.id) dismissedExpiry = 0
+            withContext(Dispatchers.IO) {
+                writeSession(activation.token, activation.id, activation.expiry, dismissedExpiry, false)
+                pendingFile().delete()
+            }
             persistedDenied = false
             expiryElapsed = 0L
             token = activation.token
@@ -193,13 +219,19 @@ internal object JustinAccount {
             val data = withContext(Dispatchers.IO) {
                 JSONObject(JustinAccountApi.request("subscription/status", current))
             }
-            val device = data.getString("deviceId")
-            require(idPattern.matches(device))
+            // Reject incomplete/ill-typed snapshots before changing the session or purging anything.
+            val status = VerifiedStatus.parse(data)
+            val device = status.device
             if (ConnectionPolicy.changedAccount(rememberedDevice, device)) throw ChangedAccount()
-            val expiry = data.getLong("expireDateTimestamp")
-            val remaining = (expiry - data.getLong("serverTime")).coerceIn(0L, 10L * 365 * 86400) * 1000
-            val active = data.getBoolean("isActive") && remaining > 0
-            if (!active && !persistedDenied) invalidatePreviousGrant()
+            val expiry = status.expiry
+            val remaining = status.remainingMs
+            val active = status.active
+            val previousBinding = binding()
+            if (!active) {
+                if (!persistedDenied) invalidatePreviousGrant()
+                _access.value = JustinAccess(deviceId = device, expiry = expiry,
+                    expired = remaining == 0L, denied = true)
+            }
             expiryElapsed = start + remaining
             if (persistedExpiry != expiry || rememberedDevice != device || persistedDenied != !active) {
                 persistedDenied = !active
@@ -212,10 +244,7 @@ internal object JustinAccount {
                 rememberedDevice = device
                 persistedExpiry = expiry
             }
-            if (!active) {
-                _access.value = JustinAccess(deviceId = device, expiry = expiry,
-                    expired = remaining == 0L, denied = true)
-            }
+            if (!active) purgeGrantRecords(device, previousBinding, allManaged = true)
             val facts = AccountStatusDetails.fromJson(data)
             if (DeviceTrialHistory.rememberUsed(_deviceTrialUsed.value, facts)) {
                 // Separate from the token; retry persistence after a transient storage failure.
@@ -247,20 +276,27 @@ internal object JustinAccount {
         } catch (e: Exception) {
             val reason = if (e is JustinAccountError) "HTTP_${e.status}" else SafeDiagnostics.failureReason(e)
             android.util.Log.w("JustinAccount", "Status refresh failed; reason=$reason")
-            if (e is ChangedAccount || (e is JustinAccountError && ConnectionPolicy.failure(e.status))) {
+            if (e is JustinAccountError && e.suspended) {
+                suspendCurrentDevice(current)
+            } else if (e is ChangedAccount || (e is JustinAccountError && ConnectionPolicy.failure(e.status))) {
+                val previousOwner = rememberedDevice
+                val previousBinding = binding()
                 invalidatePreviousGrant()
                 token = null
                 persistedDenied = true
-                if (rememberedDevice != null) {
-                    _access.value = JustinAccess()
-                    rememberedDevice = null
-                    persistedExpiry = 0L
-                    dismissedExpiry = 0L
-                    expiryElapsed = 0L
-                    readIfAvailable { withContext(Dispatchers.IO) { accountFile().write("{}".toByteArray()) } }
-                    _access.value = JustinAccess()
-                    _notification.value = false
-                }
+                _access.value = JustinAccess()
+                rememberedDevice = null
+                persistedExpiry = 0L
+                dismissedExpiry = 0L
+                expiryElapsed = 0L
+                _notification.value = false
+                previousOwner?.let { purgeGrantRecords(it, previousBinding, allManaged = true) }
+                readIfAvailable { withContext(NonCancellable + Dispatchers.IO) {
+                    accountFile().write("{}".toByteArray())
+                    // Do not discard a distinct pending enrollment from a transient login attempt.
+                    val pending = pendingFile()
+                    if (pending.read()?.toString(Charsets.US_ASCII) == current) pending.delete()
+                } }
             } else {
                 _access.value = _access.value.afterVerificationFailure(
                     offline = e is IOException && e !is InvalidAccountPayload && e !is JustinAccountError && e !is javax.net.ssl.SSLException
@@ -271,15 +307,58 @@ internal object JustinAccount {
         }
     }
 
-    private fun updateTime() {
+    /** A first-party subscription/catalog request can report suspension before the status poll.
+     * Ignore replies for an enrollment which has changed while its HTTP request was in flight. */
+    suspend fun noteSuspension(device: String, expectedBinding: String, e: JustinAccountError) {
+        if (!e.suspended) return
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            mutex.withLock {
+                if (access.value.deviceId != device || binding() != expectedBinding) return@withLock
+                token?.let { suspendCurrentDevice(it) }
+            }
+        }
+    }
+
+    /** Caller owns mutex. Keep enrollment for an eventual authorized restoration, not its VPN credentials. */
+    private suspend fun suspendCurrentDevice(current: String) {
+        val previousBinding = binding()
+        if (!persistedDenied) invalidatePreviousGrant()
+        persistedDenied = true
+        _access.value = _access.value.copy(active = false, deadline = 0, denied = true,
+            requiresVerification = false, verificationOffline = false)
+        // The rotated binding must not inherit the implicit legacy proof after a status-only unlock.
+        withContext(NonCancellable + Dispatchers.IO) {
+            binding()?.let { if (!ManagedFeedAuthority.requireFresh(it))
+                android.util.Log.w("JustinAccount", "Feed suspension persistence pending") }
+        }
+        readIfAvailable { withContext(NonCancellable + Dispatchers.IO) {
+            writeSession(current, rememberedDevice, persistedExpiry, dismissedExpiry, true)
+        } }
+        rememberedDevice?.let { purgeGrantRecords(it, previousBinding, allManaged = true) }
+    }
+
+    private suspend fun updateTime() {
         val state = _access.value
         val now = SystemClock.elapsedRealtime()
         val expired = state.expired || (expiryElapsed > 0 && now >= expiryElapsed) ||
             (expiryElapsed == 0L && state.expiry > 0 && System.currentTimeMillis() / 1000 >= state.expiry)
         if (expired || state.active && now >= state.deadline) {
-            if (expired && !state.expired) invalidatePreviousGrant()
+            // The local wall clock alone is not authoritative. Do not erase recoverable
+            // credentials until a validated server lease actually expires.
+            val retire = expired && !state.expired && expiryElapsed > 0L && now >= expiryElapsed
+            val previousBinding = if (retire) binding() else null
+            if (retire) {
+                invalidatePreviousGrant()
+                persistedDenied = true
+            }
             val expiry = state.expiry.takeIf { it > 0 } ?: persistedExpiry
-            _access.value = state.afterTimeUpdate(now, expired).copy(expiry = expiry)
+            _access.value = state.afterTimeUpdate(now, expired).copy(expiry = expiry, denied = state.denied || retire)
+            if (retire) {
+                token?.let { saved -> readIfAvailable { withContext(Dispatchers.IO) {
+                    writeSession(saved, rememberedDevice, persistedExpiry, dismissedExpiry, true)
+                } } }
+                rememberedDevice?.let { purgeGrantRecords(it, previousBinding, allManaged = true) }
+            }
             if (expired && expiry > dismissedExpiry) _notification.value = true
         } else if (state.active) {
             _notification.value = false
@@ -292,14 +371,41 @@ internal object JustinAccount {
             val access = _access.value
             if (access.active) {
                 delay((access.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
-                updateTime()
+                mutex.withLock { updateTime() }
             }
             if (!_access.value.expired && expiryElapsed > 0) {
                 delay((expiryElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
-                updateTime()
+                mutex.withLock { updateTime() }
             }
         }
     }
+
+    /** Invoked by the serialized, authoritative feed denial operation. Keep its account binding intact. */
+    suspend fun purgeRetainedGrant(device: String, previousBinding: String?) {
+        purgeGrantRecords(device, previousBinding, onlyCurrentBinding = true)
+    }
+
+    private suspend fun purgeGrantRecords(device: String, previousBinding: String?, allManaged: Boolean = false,
+                                          onlyCurrentBinding: Boolean = false) =
+        withContext(NonCancellable + Dispatchers.IO) {
+            val app = checkNotNull(context)
+            GrantRetentionPolicy.serialized {
+                if (onlyCurrentBinding && (binding() != previousBinding || access.value.deviceId != device)) return@serialized
+                // Separate actions: a damaged record must not prevent cleaning unrelated records.
+                fun clean(action: () -> Unit) {
+                    try { action() } catch (_: Exception) {
+                        android.util.Log.w("JustinAccount", "Retired managed record cleanup pending")
+                    }
+                }
+                clean { ManagedProfileCache(app).purgeOwner(device) }
+                clean { AddressCatalogStore.purgeOwner(app, device) }
+                clean {
+                    if (VpnResumeStore(app).clearManagedBinding(previousBinding, allManaged))
+                        VpnRuntimeSettings.setResumeRequested(app, false)
+                }
+                clean { VpnResumeStore(app, wifi = true).clearManagedBinding(previousBinding, allManaged) }
+            }
+        }
 
     private inline fun <T> readIfAvailable(block: () -> T): T? = try {
         block()
@@ -327,16 +433,32 @@ internal object JustinAccount {
 internal class ManagedProfileCache(context: Context) {
     private val file = EncryptedSubscriptionFile(context, "account-profiles-v1", "justinvpn.account.profiles", 2 * 1024 * 1024)
 
-    fun load(device: String): List<VlessRealityProfile> {
-        val data = file.read()?.let { JSONObject(it.toString(Charsets.UTF_8)) } ?: return emptyList()
-        if (data.getString("deviceId") != device) return emptyList()
+    fun load(device: String, proof: String): List<VlessRealityProfile> = GrantRetentionPolicy.serialized {
+        val data = file.read()?.let { JSONObject(it.toString(Charsets.UTF_8)) } ?: return@serialized emptyList()
+        if (data.getString("deviceId") != device ||
+            !GrantRetentionPolicy.cachedGrantMatches(
+                data.optString("grantBinding", "").ifBlank { null },
+                data.optString("feedProof", ManagedFeedAuthority.LEGACY),
+                JustinAccount.binding(), proof, JustinAccount.legacyCacheAllowed())) return@serialized emptyList()
         val profiles = data.getJSONArray("profiles")
-        return List(profiles.length()) { VlessRealityProfileJson.decode(profiles.getString(it)) }
+        List(profiles.length()) { VlessRealityProfileJson.decode(profiles.getString(it)) }
             .filter(VlessProfileValidator::isValid)
     }
 
-    fun save(device: String, profiles: List<VlessRealityProfile>) {
-        val data = JSONObject().put("deviceId", device).put("profiles", org.json.JSONArray(profiles.map(VlessRealityProfileJson::encode)))
-        file.write(data.toString().toByteArray(Charsets.UTF_8))
+    fun save(device: String, profiles: List<VlessRealityProfile>, binding: String, proof: String) {
+        val data = JSONObject().put("deviceId", device).put("feedProof", proof).put("grantBinding", binding)
+            .put("profiles", org.json.JSONArray(profiles.map(VlessRealityProfileJson::encode)))
+        check(GrantRetentionPolicy.writeIfCurrent(
+            { JustinAccount.access.value.deviceId == device && JustinAccount.access.value.permits() &&
+                JustinAccount.binding() == binding && ManagedFeedAuthority.permits(binding, proof) }
+        ) { file.write(data.toString().toByteArray(Charsets.UTF_8)) }) { "Managed grant changed" }
+    }
+
+    fun purgeOwner(device: String) = GrantRetentionPolicy.serialized {
+        val data = file.read()?.let { JSONObject(it.toString(Charsets.UTF_8)) } ?: return@serialized
+        if (data.getString("deviceId") == device) {
+            file.delete()
+            check(file.read() == null) { "Profile cleanup pending" }
+        }
     }
 }

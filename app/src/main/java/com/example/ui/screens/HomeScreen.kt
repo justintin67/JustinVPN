@@ -61,12 +61,14 @@ fun HomeScreen(
         ConnectionStatus.CONNECTED -> R.string.jv_connected
         ConnectionStatus.CONNECTING -> R.string.jv_connecting
         ConnectionStatus.DISCONNECTING -> R.string.jv_disconnecting
-        ConnectionStatus.DISCONNECTED -> R.string.jv_disconnected
+        ConnectionStatus.NATIVE_FAILED -> R.string.jv_native_failed
+        ConnectionStatus.DISCONNECTED -> if (waiting) R.string.jv_recovery_wait else R.string.jv_disconnected
     })
-    val action = if (waiting) uiText(R.string.jv_cancel_connection) else uiText(when (state.status) {
+    val action = if (waiting && state.status == ConnectionStatus.DISCONNECTED) uiText(R.string.jv_cancel_connection) else uiText(when (state.status) {
         ConnectionStatus.CONNECTED -> R.string.jv_disconnect
         ConnectionStatus.CONNECTING -> R.string.jv_cancel_connection
         ConnectionStatus.DISCONNECTING -> R.string.jv_disconnecting
+        ConnectionStatus.NATIVE_FAILED -> R.string.jv_native_failed
         ConnectionStatus.DISCONNECTED -> R.string.jv_smart_action
     })
     val accent by animateColorAsState(
@@ -99,6 +101,7 @@ fun HomeScreen(
                 val symbol = MaterialTheme.colorScheme.onSurface
                 Box(Modifier.size(172.dp).graphicsLayer { scaleX = scale.value; scaleY = scale.value }
                     .clip(CircleShape).clickable(interactionSource = interactions, indication = null,
+                        enabled = state.status != ConnectionStatus.DISCONNECTING && state.status != ConnectionStatus.NATIVE_FAILED,
                         role = Role.Button, onClickLabel = action, onClick = onConnectToggle)
                     .semantics { contentDescription = action }.testTag("vpn_power_button"),
                     contentAlignment = Alignment.Center) {
@@ -124,7 +127,8 @@ fun HomeScreen(
             }
             Text(action, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(12.dp))
-            if (connected && !beginner) SessionDuration(connectedSinceMs, formatDuration)
+            if (state.status == ConnectionStatus.NATIVE_FAILED) GlassSubtitle(uiText(R.string.jv_native_help))
+            else if (connected && !beginner) SessionDuration(connectedSinceMs, formatDuration)
             else if (beginner) GlassSubtitle(if (connected) words("Соединение установлено", "Connected")
                 else words("Выберите направление или доверьте выбор Smart Connect", "Choose a destination or let Smart Connect decide"))
             Spacer(Modifier.height(if (compact) 16.dp else 32.dp))

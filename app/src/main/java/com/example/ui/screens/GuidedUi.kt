@@ -77,21 +77,38 @@ internal fun ModePicker(current: PhoneMode?, onDismiss: () -> Unit, choose: (Pho
 
 @Composable
 internal fun GuidedPicker(source: String, available: List<VlessRealityProfile>, selected: GuidedRoute,
-    dismiss: () -> Unit, select: (GuidedRoute, ConnectionTarget) -> Unit, account: () -> Unit, servers: () -> Unit = {}) {
+    dismiss: () -> Unit, select: (GuidedRoute, ConnectionTarget) -> Unit, account: () -> Unit, servers: () -> Unit = {}, connectWhitelist: ((ConnectionTarget) -> Unit)? = null) {
     GlassDialog(words("Выбор подключения", "Choose connection"), dismiss) {
         val closeThen = LocalModalCloseThen.current
         val choices = remember(source, available, selected) {
-            GuidedRoute.entries.filterNot { it == GuidedRoute.CDN }.map { it to it.target(source, available) }
+            listOf(GuidedRoute.AUTO, GuidedRoute.ES, GuidedRoute.SE, GuidedRoute.FI).map { it to it.target(source, available) }
                 .filter { (route, target) -> route !in setOf(GuidedRoute.FI, GuidedRoute.ES) ||
                     target != null || route == selected }
         }
-        choices.forEach { (route, target) ->
+        val routeAction: @Composable (Pair<GuidedRoute, ConnectionTarget?>) -> Unit = { (route, target) ->
             val mark = if (selected == route && target != null) "✓  " else ""
             GlassAction(mark + route.title(),
                 if (target == null) words("Нет в подписке", "Not in subscription") else null,
                 { if (target != null) closeThen { select(route, target) } },
                 Modifier.testTag("route_${route.name}"), enabled = target != null)
         }
+        choices.filterNot { it.first == GuidedRoute.FI }.forEach { routeAction(it) }
+        if (connectWhitelist != null && source == JUSTIN_SOURCE_ID) {
+            val whitelist = remember(available) { guidedWhitelistProfiles(source, available) }
+            if (whitelist.isEmpty()) {
+                GlassAction(words("🏳 Белые списки", "🏳 Whitelists"),
+                    words("Нет в подписке", "Not in subscription"), {}, Modifier.testTag("route_whitelist_empty"), enabled = false)
+            } else {
+                whitelist.forEachIndexed { index, profile ->
+                    GlassAction(words("🏳 Белые списки", "🏳 Whitelists") +
+                        if (whitelist.size > 1) " · ${index + 1}" else "",
+                        SubscriptionDisplayText.profileName(profile.label).ifBlank { profile.transport.uppercase() },
+                        { closeThen { connectWhitelist(whitelistManualTarget(profile)) } },
+                        Modifier.testTag("route_whitelist_$index"))
+                }
+            }
+        }
+        choices.filter { it.first == GuidedRoute.FI }.forEach { routeAction(it) }
         TextButton(onClick = { closeThen(servers) }) { Text(words("Список серверов", "Server list")) }
         if (choices.none { it.second != null }) {
             TextButton(onClick = { closeThen(account) }) { Text(uiText(R.string.jv_account)) }

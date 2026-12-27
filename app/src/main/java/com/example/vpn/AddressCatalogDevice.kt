@@ -86,7 +86,7 @@ internal object AddressCatalogDevice {
     fun publicPem(context: Context): String = AddressCatalog.publicKeyPem(keys(context).pair.public as ECPublicKey)
 }
 
-internal class AddressCatalogStore(context: Context, device: String, node: String) {
+internal class AddressCatalogStore(context: Context, private val device: String, node: String) {
     init {
         require(device.matches(Regex("[0-9a-f]{32}")) && node.matches(Regex("[0-9a-f]{64}")))
     }
@@ -94,19 +94,40 @@ internal class AddressCatalogStore(context: Context, device: String, node: Strin
         context, "address-catalog-$device-$node.v1", "justinvpn.address-catalog.storage", 4096
     )
 
-    fun read(): AddressCatalogEntry? {
-        val bytes = file.read() ?: return null
+    fun read(): AddressCatalogEntry? = GrantRetentionPolicy.serialized {
+        val bytes = file.read() ?: return@serialized null
         val value = JSONObject(bytes.toString(Charsets.UTF_8))
-        return AddressCatalogEntry(
+        val binding = JustinAccount.binding()
+        val proof = ManagedFeedAuthority.proof(binding) ?: return@serialized null
+        if (!GrantRetentionPolicy.cachedGrantMatches(
+                value.optString("grantBinding", "").ifBlank { null },
+                value.optString("feedProof", ManagedFeedAuthority.LEGACY), binding, proof,
+                JustinAccount.legacyCacheAllowed())) return@serialized null
+        AddressCatalogEntry(
             value.getString("nodeId"), value.getString("address"), value.getLong("revision"),
             value.getLong("expiresAt"), value.getString("signerId"), value.getString("sourceId"),
         )
     }
 
-    fun write(entry: AddressCatalogEntry) {
-        val value = JSONObject()
+    fun write(entry: AddressCatalogEntry, binding: String, proof: String) {
+        val value = JSONObject().put("grantBinding", binding).put("feedProof", proof)
             .put("nodeId", entry.nodeId).put("address", entry.address).put("revision", entry.revision)
             .put("expiresAt", entry.expiresAt).put("signerId", entry.signerId).put("sourceId", entry.sourceId)
-        file.write(value.toString().toByteArray(Charsets.UTF_8))
+        check(GrantRetentionPolicy.writeIfCurrent(
+            { JustinAccount.access.value.deviceId == device && JustinAccount.access.value.permits() &&
+                JustinAccount.binding() == binding && ManagedFeedAuthority.permits(binding, proof) }
+        ) { file.write(value.toString().toByteArray(Charsets.UTF_8)) }) { "Managed grant changed" }
+    }
+
+    companion object {
+        fun purgeOwner(context: Context, device: String) = GrantRetentionPolicy.serialized {
+            val names = checkNotNull(context.noBackupFilesDir.list())
+            val records = GrantRetentionPolicy.catalogRecordNames(device, names.asList())
+            for (record in records) {
+                EncryptedSubscriptionFile(context, record, "justinvpn.address-catalog.storage", 4096).delete()
+            }
+            check(GrantRetentionPolicy.catalogRecordNames(device,
+                checkNotNull(context.noBackupFilesDir.list()).asList()).isEmpty()) { "Catalog cleanup pending" }
+        }
     }
 }

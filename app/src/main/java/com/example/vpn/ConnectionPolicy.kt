@@ -5,7 +5,8 @@ internal enum class HomeAction { START_SMART, STOP, NONE }
 
 internal fun homeAction(status: com.example.data.model.ConnectionStatus, waiting: Boolean, consentPending: Boolean): HomeAction {
     return when {
-        status == com.example.data.model.ConnectionStatus.DISCONNECTING -> HomeAction.NONE
+        status == com.example.data.model.ConnectionStatus.DISCONNECTING ||
+            status == com.example.data.model.ConnectionStatus.NATIVE_FAILED -> HomeAction.NONE
         waiting || status == com.example.data.model.ConnectionStatus.CONNECTING ||
             status == com.example.data.model.ConnectionStatus.CONNECTED -> HomeAction.STOP
         consentPending -> HomeAction.NONE
@@ -72,10 +73,13 @@ internal fun guidedCountry(code: String?): GuidedRoute? = when (code) {
 
 /** Android saved state holds only selection identifiers, never subscription URLs or credentials. */
 internal data class PendingConsent(val target: ConnectionTarget, val wifi: Boolean, val guided: Boolean,
-                                  val smart: Boolean, val revision: String, val binding: String? = null) {
+                                  val smart: Boolean, val revision: String, val binding: String? = null,
+                                  val proof: String? = null) {
     fun encode(): String = org.json.JSONObject()
         .put("request", VpnResumeSelection(target, smart, guided, binding, revision).encode())
-        .put("wifi", wifi).toString()
+        .put("wifi", wifi).put("proof", proof).toString()
+    fun sameGrant(current: String?, currentProof: String?) =
+        target.sourceId != JUSTIN_SOURCE_ID || (sameSession(current) && proof != null && proof == currentProof)
     fun sameSession(current: String?) =
         target.sourceId != JUSTIN_SOURCE_ID || (binding != null && binding == current)
     fun accepts(granted: Boolean, currentMode: Boolean, latest: String) =
@@ -84,7 +88,8 @@ internal data class PendingConsent(val target: ConnectionTarget, val wifi: Boole
         fun decode(raw: String?): PendingConsent? = runCatching {
             val obj = org.json.JSONObject(raw ?: return null)
             val state = VpnResumeSelection.decode(obj.getString("request"))
-            PendingConsent(state.target, obj.getBoolean("wifi"), state.guided, state.smart, state.revision, state.binding)
+            PendingConsent(state.target, obj.getBoolean("wifi"), state.guided, state.smart, state.revision, state.binding,
+                if (obj.isNull("proof")) null else obj.getString("proof"))
         }.getOrNull()
     }
 }

@@ -64,15 +64,16 @@ internal class LatencyProbeClient(private val context: Context) : AutoCloseable 
         timeoutMs: Long,
         scanId: Int,
         index: Int,
-        imported: Boolean
+        imported: Boolean,
+        authorized: () -> Boolean = { true }
     ): Long? {
-        if (!bound) return null
+        if (!bound || !authorized()) return null
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         return withTimeoutOrNull(timeoutMs) {
             var result: Long
             do {
                 val service = remote.filterNotNull().first()
-                result = send(service, profile, deadline, scanId, index, imported)
+                result = send(service, profile, deadline, scanId, index, imported, authorized)
                 if (result == LatencyProbeService.BUSY) delay(80)
             } while (result == LatencyProbeService.BUSY)
             result.takeIf { it >= 0 }
@@ -81,9 +82,9 @@ internal class LatencyProbeClient(private val context: Context) : AutoCloseable 
 
     private suspend fun send(
         service: Messenger, profile: VlessRealityProfile, deadline: Long,
-        scanId: Int, index: Int, imported: Boolean
+        scanId: Int, index: Int, imported: Boolean, authorized: () -> Boolean
     ): Long {
-        if (SystemClock.elapsedRealtime() >= deadline) return LatencyProbeService.NO_RESPONSE
+        if (!authorized() || SystemClock.elapsedRealtime() >= deadline) return LatencyProbeService.NO_RESPONSE
         val id = UUID.randomUUID().toString()
         val answer = CompletableDeferred<Long>()
         val data = Bundle().apply {
@@ -94,6 +95,7 @@ internal class LatencyProbeClient(private val context: Context) : AutoCloseable 
             putInt(LatencyProbeService.INDEX, index)
             putBoolean(LatencyProbeService.IMPORTED, imported)
         }
+        if (!authorized()) return LatencyProbeService.NO_RESPONSE
         request = id to answer
         return try {
             service.send(Message.obtain(null, LatencyProbeService.MEASURE).apply {

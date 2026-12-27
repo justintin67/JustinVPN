@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "scope": "Sanitized Android and Android TV source; no service backend or deployment credentials",
-  "candidateVersion": "1.0.12",
-  "candidateVersionCode": 13,
+  "candidateVersion": "1.0.18",
+  "candidateVersionCode": 19,
   "files": [
     {
       "path": ".gitattributes",
@@ -21,8 +21,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 21293,
-      "sha256": "d1efe212dd9fdb52d0084855698a8218c6e7bdf3460d7aa2631582214f8cb172"
+      "bytes": 21369,
+      "sha256": "ab27e1343366a22ddd5e73c91d21ec92bf5dff623e7c432045aea97688fee6bc"
     },
     {
       "path": "SECURITY.md",
@@ -32,7 +32,7 @@
     {
       "path": "app/build.gradle.kts",
       "bytes": 5275,
-      "sha256": "ad96da83add92d9894a21ab3dd6684c6b9dcd1d972bef1cf13b8be5a36333a58"
+      "sha256": "408ca677fb21dcff2d141a8fd71b6c6ffb1b83d54dec1ec4524e7f259d77e36a"
     },
     {
       "path": "app/libs/README.md",
@@ -51,8 +51,8 @@
     },
     {
       "path": "app/src/androidTest/java/com/example/ui/HomeSelectionUiTest.kt",
-      "bytes": 2207,
-      "sha256": "08be85df6426659c43e047f6f771135c6181018996eb767b6b42c5aef416ea31"
+      "bytes": 4036,
+      "sha256": "3f6a3840041869979ee7baab801a4de5c882d5f6399f2d8ebca66294b5905ca3"
     },
     {
       "path": "app/src/androidTest/java/com/example/ui/StartFailureUiTest.kt",
@@ -71,13 +71,13 @@
     },
     {
       "path": "app/src/main/java/com/example/MainActivity.kt",
-      "bytes": 31465,
-      "sha256": "e2361afbcbe495517df40ae556a97f526b319b77fbcfdc0467786ee4a5222f7f"
+      "bytes": 32185,
+      "sha256": "efd66a0d4b3b818140db61831ccc2c97f71252dc0e576705229e6adc7698db46"
     },
     {
       "path": "app/src/main/java/com/example/data/model/VpnModels.kt",
-      "bytes": 1693,
-      "sha256": "b2c4e1222329fa524757a120ab4dc3160b74d762cf620f94be74d2744248439b"
+      "bytes": 1712,
+      "sha256": "36ec4e2fe147b5b7b63ba86e1f936a1cacdd001b1b5ef35f0723af91adc54f6b"
     },
     {
       "path": "app/src/main/java/com/example/data/repository/VpnRepository.kt",
@@ -101,8 +101,8 @@
     },
     {
       "path": "app/src/main/java/com/example/ui/components/CommonComponents.kt",
-      "bytes": 4924,
-      "sha256": "a0b6f0f3f3a067dbd07a7780865007507d8740f60bebe890799fb20bf5f63445"
+      "bytes": 5042,
+      "sha256": "bc112ad94a5d72922e84bbc4261675376548687c199a862b86ec247e15d06e1d"
     },
     {
       "path": "app/src/main/java/com/example/ui/components/ContextHelp.kt",
@@ -151,8 +151,8 @@
     },
     {
       "path": "app/src/main/java/com/example/ui/screens/AccountScreen.kt",
-      "bytes": 19235,
-      "sha256": "4027465aadc44ac62bdf0cb8630f74f2c477baa49cdd6f0ebbc19e1d54aff2de"
+      "bytes": 20046,
+      "sha256": "8dd256255d1daacffba99722e993bbf9ed9c8ccc7fe02b1fe6786fe8697617c4"
     },
     {
       "path": "app/src/main/java/com/example/ui/screens/AppBypassControls.kt",
@@ -166,23 +166,23 @@
     },
     {
       "path": "app/src/main/java/com/example/ui/screens/ConnectionPickerScreen.kt",
-      "bytes": 24938,
-      "sha256": "efa09e522bd39cac7c6f7d5d27a6a43993aea0e5e3409b7bfa01d6b03955dcef"
+      "bytes": 26255,
+      "sha256": "c4d51202d437f13742144fe9b382935d20b6067e3b1929ecf0ea0b4ad15ca985"
     },
     {
       "path": "app/src/main/java/com/example/ui/screens/DiagnosticsScreen.kt",
-      "bytes": 14858,
-      "sha256": "6b0ccd0e5990668bcaf1de023853f29dfa8b0455ae5a590806b17ed410dfb62a"
+      "bytes": 15888,
+      "sha256": "fe38c39057881524210db4085e49c9da9d9955a8e2950d4c575831ac0682e55c"
     },
     {
       "path": "app/src/main/java/com/example/ui/screens/GuidedUi.kt",
-      "bytes": 7126,
-      "sha256": "3d6952f9f08d33e013a1ca668b7bdd7c3f38035d23c4583540e892ff58ee1031"
+      "bytes": 8431,
+      "sha256": "ce0c45b779e999127a0ec3aca319684624e409db9db791c4ff24a85aab21ab08"
     },
     {
       "path": "app/src/main/java/com/example/ui/screens/HomeScreen.kt",
-      "bytes": 9835,
-      "sha256": "25b05ab86f5eaae749c7d46cc985c1bb015225f5897c66099ab2e27a8ca2a2df"
+      "bytes": 10312,
+      "sha256": "71b0ad7bdacbff0852f372d9ab241bfd41e93b5ff08eb2141473892b28f104d6"
     },
     {
       "path": "app/src/main/java/com/example/ui/screens/RoutingProfileControls.kt",
@@ -231,18 +231,18 @@
     },
     {
       "path": "app/src/main/java/com/example/ui/tv/TvVpnRoot.kt",
-      "bytes": 15637,
-      "sha256": "a9ee58f9ba56fe266b29fb4f26cf4de7c939e015579f9a0b300c3ce31ddd20f3"
+      "bytes": 16707,
+      "sha256": "a7631258fcd281561cf61e756bbbe333bbf78ae7b00a9e564a6dd52b97cba90a"
     },
     {
       "path": "app/src/main/java/com/example/ui/viewmodel/VpnViewModel.kt",
-      "bytes": 53007,
-      "sha256": "7da148f901408d30fdc7b0d0f9df131f8053a66f9e2fe33bfb1ff83125f9e5e2"
+      "bytes": 58329,
+      "sha256": "fff000e9aa05c7e9ee6fd3303a377d9ff5b84e4643a5a7be1cebc35c30f2339c"
     },
     {
       "path": "app/src/main/java/com/example/vpn/AccountStatusDetails.kt",
-      "bytes": 2900,
-      "sha256": "b71f8fc84b80e6cdbb6104cb042c46bec306e50cf032eb1775d568c800693295"
+      "bytes": 4211,
+      "sha256": "50518e54035e6424c1a5cf3cf4754bec241b0b3b71fe60d280c6ffa5c49a1144"
     },
     {
       "path": "app/src/main/java/com/example/vpn/AddressCatalog.kt",
@@ -251,8 +251,8 @@
     },
     {
       "path": "app/src/main/java/com/example/vpn/AddressCatalogDevice.kt",
-      "bytes": 4578,
-      "sha256": "e4493776df8fa150b980df77d2a6980d12db8e6dc92d4b1b26139aa74e540964"
+      "bytes": 6057,
+      "sha256": "54000793c8e808b979aa4285109db189a237871aaafc3a27163990aaefaa395a"
     },
     {
       "path": "app/src/main/java/com/example/vpn/BoundedProfileJson.kt",
@@ -266,13 +266,13 @@
     },
     {
       "path": "app/src/main/java/com/example/vpn/ConnectionPolicy.kt",
-      "bytes": 5016,
-      "sha256": "21b4cd4766b802a71f3a29231702875123aa559ad7bed8979465262d7d13c929"
+      "bytes": 5424,
+      "sha256": "480bf85bfa1fc9f175c916ba3e65d77388bc2e2d555060287a242afd08a055db"
     },
     {
       "path": "app/src/main/java/com/example/vpn/ConnectionSources.kt",
-      "bytes": 4009,
-      "sha256": "ff5d15fb0b18de2fe4733add6956ff8ec9042fa357a610c6164a47c59b5a4136"
+      "bytes": 4400,
+      "sha256": "2a94ee3d386d550771e07f988241bcca56f5a365c40d7657ad930dffe2ab2f80"
     },
     {
       "path": "app/src/main/java/com/example/vpn/CoreCallbackHandler.kt",
@@ -310,9 +310,14 @@
       "sha256": "8e851c50fc3cd8e65545cbb9cb1323cab41cafcb8c81da0ad33dd49e8624d47b"
     },
     {
+      "path": "app/src/main/java/com/example/vpn/GrantRetentionPolicy.kt",
+      "bytes": 1478,
+      "sha256": "6eb9884b6e99ad85ef191db84d839c428a6d88166f61b22cdcb4df90274731e1"
+    },
+    {
       "path": "app/src/main/java/com/example/vpn/GuidedMode.kt",
-      "bytes": 2816,
-      "sha256": "8503d1d2f11af907ebf20165f3b3103c9a90565cb2987432a55c8df7113317a9"
+      "bytes": 3768,
+      "sha256": "45ef1fe884a1fef31d2a405442ae82947d397578410c59ab529b0b84bfee1d8f"
     },
     {
       "path": "app/src/main/java/com/example/vpn/ImportedSubscriptionLoader.kt",
@@ -341,8 +346,8 @@
     },
     {
       "path": "app/src/main/java/com/example/vpn/JustinAccount.kt",
-      "bytes": 15995,
-      "sha256": "85a8524f5cc316213c25d08a638231439f21a1ab25e393e49be351d98e1511de"
+      "bytes": 23220,
+      "sha256": "182df3b2a0711d109e11fed09ebcf6af594aedf43d17cd67488d2faa00779015"
     },
     {
       "path": "app/src/main/java/com/example/vpn/JustinRuRoutingDomains.kt",
@@ -351,13 +356,18 @@
     },
     {
       "path": "app/src/main/java/com/example/vpn/LatencyProbeClient.kt",
-      "bytes": 4579,
-      "sha256": "b231231e2485fca78c9704bb490ee4761ff691668fada8c9fd03dbf3aff77a30"
+      "bytes": 4764,
+      "sha256": "635399d3a3574ea83923b9a660e5cb981b3359de59e8089ce1a3487372f291d0"
     },
     {
       "path": "app/src/main/java/com/example/vpn/LatencyProbeService.kt",
       "bytes": 4570,
       "sha256": "8d39a506b130e2bf3ca7286f748c6a12d9b1ea39b178df19ecb7eceea3f71572"
+    },
+    {
+      "path": "app/src/main/java/com/example/vpn/ManagedFeedAuthority.kt",
+      "bytes": 6076,
+      "sha256": "519fc8c9b8da3bef7a80595b62c69d555b799ab6c34513272864852cff27fa20"
     },
     {
       "path": "app/src/main/java/com/example/vpn/ManagedLocation.kt",
@@ -401,8 +411,8 @@
     },
     {
       "path": "app/src/main/java/com/example/vpn/SimpleVpnService.kt",
-      "bytes": 69500,
-      "sha256": "bfc37cc9de38c68ddc2e59f136fc5c34498efa62831828201c43e0aaa7edc1b4"
+      "bytes": 81613,
+      "sha256": "be795c542924a40829c250f75c5ac172a11f3b6e1a7f1f0469aefea8dbc6c622"
     },
     {
       "path": "app/src/main/java/com/example/vpn/SmartConnectAdaptiveHistory.kt",
@@ -441,8 +451,8 @@
     },
     {
       "path": "app/src/main/java/com/example/vpn/SubscriptionClient.kt",
-      "bytes": 6301,
-      "sha256": "f3d64a9c3acf70d0bb014cba34c27b3fe281094c049b06989e4042a973ea9d47"
+      "bytes": 6640,
+      "sha256": "4b9b3d58f1520cfb183cb630f1100a0c746e6bb9364e20d5213cb3816b6f9427"
     },
     {
       "path": "app/src/main/java/com/example/vpn/SubscriptionParseResult.kt",
@@ -451,8 +461,8 @@
     },
     {
       "path": "app/src/main/java/com/example/vpn/SubscriptionParser.kt",
-      "bytes": 6238,
-      "sha256": "2429bf2cff6c35392a957141598d52a50ec4a0910ce61dd3f52ace3070ad7108"
+      "bytes": 6499,
+      "sha256": "95cfc5b4823d514bd6c30143c1526b825e32120841faad5440d3fbdd19441926"
     },
     {
       "path": "app/src/main/java/com/example/vpn/SubscriptionRefreshPolicy.kt",
@@ -463,6 +473,11 @@
       "path": "app/src/main/java/com/example/vpn/SubscriptionRepository.kt",
       "bytes": 1175,
       "sha256": "e576fa38d739a1a8a707405c44f7444f33c4f5a28a0cb341730add6a2636f627"
+    },
+    {
+      "path": "app/src/main/java/com/example/vpn/SupportMail.kt",
+      "bytes": 1506,
+      "sha256": "6b71dc17ccd6ec828672a140d5b14536ff43a628de9b1ef30b3290ea83e54536"
     },
     {
       "path": "app/src/main/java/com/example/vpn/TunnelDiagnostics.kt",
@@ -491,8 +506,8 @@
     },
     {
       "path": "app/src/main/java/com/example/vpn/VlessUriParser.kt",
-      "bytes": 8236,
-      "sha256": "14335896f68a024c101928c896e6e5d16bc07bf3eca3a59611c0c4d7f7da50c1"
+      "bytes": 9972,
+      "sha256": "8087a580c62e57139ba73c191874728d2931206302d3e6083ab4cd10985b2fbf"
     },
     {
       "path": "app/src/main/java/com/example/vpn/VmessUriParser.kt",
@@ -511,18 +526,18 @@
     },
     {
       "path": "app/src/main/java/com/example/vpn/VpnResumeStore.kt",
-      "bytes": 5761,
-      "sha256": "967aa72f1296804cf9d82d13eec74dec7e28cb7073e35a5ccbcb23e6286dc2d1"
+      "bytes": 7246,
+      "sha256": "0a230c3f68da66263893e9150610482345cba00171a81f477575572f2edba018"
     },
     {
       "path": "app/src/main/java/com/example/vpn/VpnRuntimePolicy.kt",
-      "bytes": 4331,
-      "sha256": "bee6b6e92ca8fff54beee4817b231102651a1aa480810fff1f84911b949b5dc2"
+      "bytes": 8860,
+      "sha256": "9b0aae33ef5ec952f007edc957c82205803822a73a4f376e1d0e54b77d37eb73"
     },
     {
       "path": "app/src/main/java/com/example/vpn/VpnRuntimeSettings.kt",
-      "bytes": 4115,
-      "sha256": "dbd74df7cad0bbcf91f8665d374363745bb21874e4453b0ccebd15f47172a5bd"
+      "bytes": 4452,
+      "sha256": "68119971a0cf6db6e372631f681e5f8af04abcc2150f52f7ae235df9981bcfbc"
     },
     {
       "path": "app/src/main/java/com/example/vpn/XhttpTuning.kt",
@@ -686,8 +701,8 @@
     },
     {
       "path": "app/src/main/res/values/justin_ui.xml",
-      "bytes": 28809,
-      "sha256": "526e48363153fddc8d11103c801559383d61d4c719f2b4d1c116e8db86806219"
+      "bytes": 29727,
+      "sha256": "7ed0f2b9b22c33877f8c544bd23aeb9b4efea81bcb88669d8df498ef8b754fae"
     },
     {
       "path": "app/src/main/res/values/strings.xml",
@@ -696,8 +711,8 @@
     },
     {
       "path": "app/src/main/res/values-en/justin_ui.xml",
-      "bytes": 20919,
-      "sha256": "b22a456e0f6e7fbb2866505e56ecd799cba470fc6241aa80ab3207a6309e5a4a"
+      "bytes": 21517,
+      "sha256": "06ac25e75b75fb93f72606e56508b61f41bd1ca3798127d1e0bb21503113c77a"
     },
     {
       "path": "app/src/main/res/xml/justin_backup_rules.xml",
@@ -735,6 +750,11 @@
       "sha256": "7fb8cc0930b3f013f8c75cc9b5fdadc51bf444943740f94f7f6627d9fe6e0279"
     },
     {
+      "path": "app/src/test/java/com/example/vpn/Candidate1014Test.kt",
+      "bytes": 10203,
+      "sha256": "8001b369fdd9440029c24d7753713471841af594568ccdc915716d6173132024"
+    },
+    {
       "path": "app/src/test/java/com/example/vpn/CdnProtocolIntegrationTest.kt",
       "bytes": 13483,
       "sha256": "ace80994a78b63dee10af6727b731381f9073f40512ec445605a254a43888110"
@@ -770,9 +790,14 @@
       "sha256": "bcf12912c1af3f522bfc2aff7ef95bebcb56a9457cee2ad92b16403565ca4251"
     },
     {
+      "path": "app/src/test/java/com/example/vpn/GrantRetentionPolicyTest.kt",
+      "bytes": 4100,
+      "sha256": "6b09829dffaf4b78fd538e95b7ecdff8e9f94eb0a4c6160a88cff22eff167908"
+    },
+    {
       "path": "app/src/test/java/com/example/vpn/GuidedModeTest.kt",
-      "bytes": 2507,
-      "sha256": "e3b8593a0a445edec3620b706f36b6a24437d9b90671c1ead8fae7ed4096aec4"
+      "bytes": 3799,
+      "sha256": "8c7507efa05f1e6a2f9041985623279f4b4b1939289f1cc6f8fadec14280e6e1"
     },
     {
       "path": "app/src/test/java/com/example/vpn/HomeSelectionTest.kt",
@@ -806,8 +831,8 @@
     },
     {
       "path": "app/src/test/java/com/example/vpn/ManagedSubscriptionHttpTest.kt",
-      "bytes": 6954,
-      "sha256": "4cdaa175949b549abd34f00fdf415394c3937ca06d159071ee5a1dab0250d00f"
+      "bytes": 19465,
+      "sha256": "19f61fc94e1653ac636081a5f9b63986e350df9de829157d1bcb8cddd1e96b1f"
     },
     {
       "path": "app/src/test/java/com/example/vpn/RealSubscriptionDiagnosticsTest.kt",
@@ -870,6 +895,11 @@
       "sha256": "b085c57ecd6448ed104a633bcd003ad5d21f264d7a95b187d6ab08a1378edae2"
     },
     {
+      "path": "app/src/test/java/com/example/vpn/SupportMailTest.kt",
+      "bytes": 2805,
+      "sha256": "ec3739f16af3f678e51351e6c8e6255248d670233776e0c1ab515fc78a51fa51"
+    },
+    {
       "path": "app/src/test/java/com/example/vpn/TunnelDiagnosticsTest.kt",
       "bytes": 11384,
       "sha256": "adb691fa9b31f6359d89feaff0ec0e31edb9729151f4ea7588ebeffa1a9e35e3"
@@ -886,8 +916,8 @@
     },
     {
       "path": "app/src/test/java/com/example/vpn/VpnRuntimePolicyTest.kt",
-      "bytes": 8842,
-      "sha256": "efde7f0f0a59d401c930775dbf22ec054a2fc2f34ad19bf4ec3e11936b005f15"
+      "bytes": 13161,
+      "sha256": "f9cde162ee22717919ebc31f6e44b7e0b8ae1d052d1a50ae394b70350e2b2272"
     },
     {
       "path": "app/src/test/java/com/example/vpn/XrayConfigBuilderTest.kt",
@@ -927,12 +957,12 @@
     {
       "path": "docs/BUILD.md",
       "bytes": 11060,
-      "sha256": "9f2076c98c675f87352ece05ce25ebc7137d4a75926f4ce63beb6dafa7c04fe9"
+      "sha256": "ec5358696bfea2522f2977f022e11490c5ad2bd6ed3a81cc4d25edb808a45c8b"
     },
     {
       "path": "docs/FEATURES.md",
-      "bytes": 16809,
-      "sha256": "703130c3e18d34765b167a0f544e0a9910b6fd09e240ba72274f1cd443df22cb"
+      "bytes": 17386,
+      "sha256": "0a2a932df58ee4a72548b2b0bef8d6466921edf801f579a492d76a813bad966d"
     },
     {
       "path": "docs/LEGAL.md",
@@ -941,18 +971,23 @@
     },
     {
       "path": "docs/PRIVACY.md",
-      "bytes": 7828,
-      "sha256": "7c364b26581a8e50c02ca20978371295f246974565b671be8bd081100c5f51f8"
+      "bytes": 8612,
+      "sha256": "d022909f8ad70182837c8fcb7e8c34c94fe5af07e22c30747b4fefcfa50a9496"
     },
     {
       "path": "docs/PUBLICATION.md",
-      "bytes": 5824,
-      "sha256": "e3c9f9ad157211a233fde67ee108b8bc2b6f283669ffeac6867a9f7f1b352a9a"
+      "bytes": 6418,
+      "sha256": "af6d561dd081b152c1accb12bbd1b9c307e272eec34830ee46ac08d39d6e1ce6"
     },
     {
       "path": "docs/RELEASE-1.0.12.md",
       "bytes": 4588,
       "sha256": "70c469da8b1aa3402dbfa7f3483844433a881e02c2fbbeda9ea169a8fccdf924"
+    },
+    {
+      "path": "docs/RELEASE-1.0.18.md",
+      "bytes": 3058,
+      "sha256": "d1157cd588989d2da66c2b99c2319f81445e6f628abdce5612ab1a9d525ee9ec"
     },
     {
       "path": "docs/RELEASE-1.0.6.md",
@@ -962,7 +997,7 @@
     {
       "path": "docs/RELEASE-ACCEPTANCE.md",
       "bytes": 6028,
-      "sha256": "9fd2f35aa3aa1a8e17f40883baf6fe9005dad1dc2729a5cbd904249b595a0dc7"
+      "sha256": "45ffa5459794112bb51dc244d2b36093ea95e667116fb6f0ebc2cd9f622b3b1f"
     },
     {
       "path": "docs/ROADMAP.md",
@@ -971,13 +1006,13 @@
     },
     {
       "path": "docs/STATUS.md",
-      "bytes": 2872,
-      "sha256": "e16163fa1b2c0fc646b7608e9f663f93c3985500321a2b5409ac1b10db429d3a"
+      "bytes": 2324,
+      "sha256": "d12ecad82918c7f846ac5db621652c6c6ffa097237cb2409eb0d37f35590a79f"
     },
     {
       "path": "docs/TECHNICAL.md",
-      "bytes": 31828,
-      "sha256": "b1ec4588f0b7cc53c10fd70115cb8dcf21667d2bbe2b0c2625c7d0a91f088314"
+      "bytes": 32664,
+      "sha256": "ce16692faadf28b425f3a68eb0646b7377b873c84c8e2fdfb1a87ce72ee456ac"
     },
     {
       "path": "docs/TESTING.md",
@@ -986,8 +1021,8 @@
     },
     {
       "path": "docs/USER_GUIDE.md",
-      "bytes": 43401,
-      "sha256": "82fec7134699ed78ae827ed1f1cdeb5f79c44283b8954f72c3bb87308d14bfb6"
+      "bytes": 44208,
+      "sha256": "eb1990944e9e72cd4b9c78fe4d3e13f11872a9ad7b0f6a92de0d01be24b40c63"
     },
     {
       "path": "gradle/libs.versions.toml",
@@ -1001,8 +1036,8 @@
     },
     {
       "path": "index.html",
-      "bytes": 12180,
-      "sha256": "a0f81196a390af627cb4b45c0d08c3db6587b92c6fbe5732ff62ac7134ce9536"
+      "bytes": 12271,
+      "sha256": "b41d54c1c95e5d09d8b08273493133ac4818bb9b8e1cbda062b967cb96bc44c4"
     },
     {
       "path": "routing/Justin-RU-Routing.domains.txt",
@@ -1035,14 +1070,19 @@
       "sha256": "7aed066ab92f8e8a18b822f1bb7f45ec0b2e89b00fb7f7558073888f568b1ddc"
     },
     {
+      "path": "tools/check_release_artifact.py",
+      "bytes": 7113,
+      "sha256": "80feb237f0d9302de0330f03524314bec9349a6b1e5e917075744de112458893"
+    },
+    {
       "path": "tools/check_runtime_compile.py",
-      "bytes": 12884,
-      "sha256": "d933139f06cb96a421f62f7cee6421f51afe076ccbd7d140cf441c011f035e31"
+      "bytes": 14295,
+      "sha256": "92f7d9c8ab9c1c2ef35414333ce61663ca871bac5a9fc08b359ea592e41529f3"
     },
     {
       "path": "tools/run_protocol_tests.py",
-      "bytes": 8204,
-      "sha256": "7e51ef81e3b340687bd7dc5c0968b53f832645a66a161f4bd7df3bb2d5dc7320"
+      "bytes": 8317,
+      "sha256": "2192163d0976fd58061322469cd6200b79ea169dcdecf9b7fea725a02156f308"
     },
     {
       "path": "tools/test_apk_budget.py",
@@ -1053,6 +1093,11 @@
       "path": "tools/test_public_export.py",
       "bytes": 1793,
       "sha256": "4565709dd08a3760171c8f41124702e0b9f193421fb5f24ee98fd99db338c944"
+    },
+    {
+      "path": "tools/test_release_artifact.py",
+      "bytes": 5554,
+      "sha256": "0f052e2f4485d1a4ddccdb0b3f711c6bb51568c8fa1679b611b9368292673f04"
     }
   ]
 }

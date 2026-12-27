@@ -4,6 +4,82 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VpnRuntimePolicyTest {
+    @Test fun wifiPreparationFailsAtMostFiveTimesAndOnlyNewWifiEpochRearmsIt() {
+        val budget = WifiPreparationBudget()
+        repeat(RecoverySession.MAX_RETRIES) { i ->
+            assertEquals(WifiPreparationBudget.Claim.ALLOWED, budget.claim(1000L + i, 1))
+        }
+        assertEquals(WifiPreparationBudget.Claim.EXHAUSTED, budget.claim(2000, 1))
+        repeat(100) { assertEquals(WifiPreparationBudget.Claim.WAIT, budget.claim(3000, 1)) }
+        assertEquals(WifiPreparationBudget.Claim.ALLOWED, budget.claim(4000, 2))
+        repeat(RecoverySession.MAX_RETRIES - 1) { budget.claim(4000,2) }
+        assertEquals(WifiPreparationBudget.Claim.EXHAUSTED,budget.claim(4000,2))
+        budget.rearm()
+        assertEquals(WifiPreparationBudget.Claim.ALLOWED,budget.claim(4000,2))
+    }
+
+    @Test fun wifiPreparationAlsoExpiresBeforeAttemptCountIsReached() {
+        val budget = WifiPreparationBudget()
+        assertEquals(WifiPreparationBudget.Claim.ALLOWED, budget.claim(1000, 9))
+        assertEquals(WifiPreparationBudget.Claim.EXHAUSTED, budget.claim(1000 + RecoverySession.MAX_WAIT_MS, 9))
+        assertEquals(WifiPreparationBudget.Claim.WAIT, budget.claim(1000 + RecoverySession.MAX_WAIT_MS + 1, 9))
+    }
+
+    @Test fun cleanupTimeoutDoesNotCancelNativeWorkerOrPermitSecondCore() = kotlinx.coroutines.runBlocking {
+        val gate = NativeLifecycleGate()
+        val simulatedBlockedNative = kotlinx.coroutines.CompletableDeferred<Unit>()
+        assertTrue(gate.permitsStart())
+        assertFalse(gate.observeCleanup(simulatedBlockedNative, 30))
+        assertFalse(simulatedBlockedNative.isCancelled)
+        assertFalse(simulatedBlockedNative.isCompleted)
+        assertTrue(gate.quarantine())
+        assertFalse(gate.permitsStart())
+        assertFalse(gate.quarantine())
+        simulatedBlockedNative.complete(Unit)
+        assertTrue(gate.observeCleanup(simulatedBlockedNative, 30))
+        assertFalse(gate.permitsStart()) // late callback/completion cannot rearm this process
+        assertEquals(HomeAction.NONE, homeAction(com.example.data.model.ConnectionStatus.NATIVE_FAILED, false, false))
+        assertTrue(NativeLifecycleGate().permitsStart()) // independent process lifecycle only
+    }
+
+    @Test fun cleanNativeShutdownBeforeDeadlineDoesNotQuarantine() = kotlinx.coroutines.runBlocking {
+        val gate = NativeLifecycleGate()
+        val finished = kotlinx.coroutines.CompletableDeferred<Unit>(Unit)
+        assertTrue(gate.observeCleanup(finished, 30))
+        assertTrue(gate.permitsStart())
+    }
+
+    @Test fun delayedDestroyCannotAdvertiseDisconnectOrPermitReplacementCore() = kotlinx.coroutines.runBlocking {
+        val gate = NativeLifecycleGate()
+        val nativeShutdown = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val ticket = checkNotNull(gate.beginDestroy())
+        assertFalse(gate.canStartController())
+        assertNull(gate.finishDestroy(ticket,nativeShutdown))
+        assertNull(gate.beginDestroy()) // replacement service cannot claim the old retirement
+        nativeShutdown.complete(Unit)
+        assertEquals(com.example.data.model.ConnectionStatus.DISCONNECTED,gate.finishDestroy(ticket,nativeShutdown))
+        assertFalse(ticket.completed.isCompleted) // service publishes its state before waking replacement
+        ticket.completed.complete(Unit)
+        assertTrue(gate.canStartController())
+        val next = checkNotNull(gate.beginDestroy())
+        assertNull(gate.finishDestroy(ticket,nativeShutdown)) // stale owner's callback
+        assertSame(next,gate.pendingDestroy())
+        assertFalse(gate.canStartController())
+    }
+
+    @Test fun delayedDestroyWatchdogNeverPublishesDisconnectedOnLateCleanup() = kotlinx.coroutines.runBlocking {
+        val gate = NativeLifecycleGate()
+        val nativeShutdown = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val ticket = checkNotNull(gate.beginDestroy())
+        assertFalse(gate.observeCleanup(nativeShutdown,20))
+        gate.quarantine()
+        assertFalse(gate.canStartController())
+        assertNull(gate.finishDestroy(ticket,nativeShutdown))
+        nativeShutdown.complete(Unit)
+        assertEquals(com.example.data.model.ConnectionStatus.NATIVE_FAILED,gate.finishDestroy(ticket,nativeShutdown))
+        assertFalse(gate.canStartController())
+    }
+
     @Test fun manualDisconnectDoesNotImmediatelyReconnectOnSameWifi() {
         val gate = WifiAutoConnectGate()
         assertTrue(gate.update(setOf("wifi-a")))

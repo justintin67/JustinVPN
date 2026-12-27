@@ -36,6 +36,7 @@ internal fun ConnectionPickerScreen(
     modifier: Modifier = Modifier,
     showTitle: Boolean = true,
     allowCatalog: Boolean = true,
+    phoneWhitelist: Boolean = false,
 ) {
     val context = LocalContext.current
     val imports by viewModel.importedSubscriptions.collectAsStateWithLifecycle()
@@ -56,7 +57,11 @@ internal fun ConnectionPickerScreen(
         profiles.filterNot(SmartConnectProfileOrder::manualOnly)
             .mapNotNull { it.shownCountry() }.distinct()
     }
-    val manualProfiles = profiles // every supported node remains individually selectable here only
+    val whitelist = remember(profiles, phoneWhitelist) {
+        if (phoneWhitelist) guidedWhitelistProfiles(JUSTIN_SOURCE_ID, profiles) else emptyList()
+    }
+    val whitelistKeys = remember(whitelist) { whitelist.mapTo(mutableSetOf(), SmartConnectProfileKey::of) }
+    val manualProfiles = if (phoneWhitelist) profiles.filter { SmartConnectProfileKey.of(it) !in whitelistKeys } else profiles
     val hasConflicts = remember(profiles, imports.items) {
         profiles.any { it.policyConflict } || imports.items.any { sub -> sub.profiles.any { it.policyConflict } }
     }
@@ -127,6 +132,27 @@ internal fun ConnectionPickerScreen(
                 }
             }
         }
+    }
+    val countryCard: @Composable (String) -> Unit = { country ->
+        val countryTarget = ConnectionTarget(country = country)
+        val countryProfiles = remember(profiles, country) { profiles.filter(countryTarget::matchesCandidate) }
+        val profileKeys = remember(countryProfiles) {
+            countryProfiles.mapTo(mutableSetOf(), SmartConnectProfileKey::of)
+        }
+        val location = remember(countryProfiles, country, language) {
+            SubscriptionDisplayText.badge(country, language)
+        }
+        LocationCard(
+            name = location,
+            latency = scans[countryTarget]?.forKeys(profileKeys),
+            selected = (active ?: target) == countryTarget,
+            onConnect = { onChoose(countryTarget) },
+            onCancelLatency = viewModel::cancelLatencyScan,
+            onLatency = { viewModel.scanLatency(context, listOf(countryTarget), force = true) }
+        )
+    }
+    val (primaryCountries, secondaryCountries) = remember(countries, phoneWhitelist) {
+        if (phoneWhitelist) phoneCountryGroups(countries) else countries to emptyList()
     }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -230,24 +256,21 @@ internal fun ConnectionPickerScreen(
                 }
                 if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            items(countries, key = { it }) { country ->
-                val countryTarget = ConnectionTarget(country = country)
-                val countryProfiles = remember(profiles, country) { profiles.filter(countryTarget::matchesCandidate) }
-                val profileKeys = remember(countryProfiles) {
-                    countryProfiles.mapTo(mutableSetOf(), SmartConnectProfileKey::of)
+            items(primaryCountries, key = { it }) { countryCard(it) }
+            if (phoneWhitelist) {
+                item {
+                    SectionLabel(words("🏳 Белые списки", "🏳 Whitelists"))
+                    if (whitelist.isEmpty()) GlassSubtitle(words("Нет в подписке", "Not in subscription"))
                 }
-                val location = remember(countryProfiles, country, language) {
-                    SubscriptionDisplayText.badge(country, language)
+                items(whitelist, key = { "whitelist-${SmartConnectProfileKey.of(it)}" }) { profile ->
+                    val manualTarget = whitelistManualTarget(profile)
+                    GlassAction(
+                        title = SubscriptionDisplayText.profileName(profile.label).ifBlank { profile.transport.uppercase() },
+                        subtitle = uiText(R.string.jv_sub_cdn_manual),
+                        onClick = { onConnect(manualTarget, false) })
                 }
-                LocationCard(
-                    name = location,
-                    latency = scans[countryTarget]?.forKeys(profileKeys),
-                    selected = (active ?: target) == countryTarget,
-                    onConnect = { onChoose(countryTarget) },
-                    onCancelLatency = viewModel::cancelLatencyScan,
-                    onLatency = { viewModel.scanLatency(context, listOf(countryTarget), force = true) }
-                )
             }
+            items(secondaryCountries, key = { it }) { countryCard(it) }
             if (manualProfiles.isNotEmpty()) {
                 item {
                     GlassCard {

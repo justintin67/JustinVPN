@@ -90,5 +90,11 @@ internal data class VpnConnectionRequest(
     val preferLowestDelay: Boolean = false,
     val revision: String = "",
     val binding: String? = null,
-    val guided: Boolean = false
+    val guided: Boolean = false,
+    val managedProof: String? = null
 )
+
+/** Shared by service start and active grant reviews; imports have no managed grant. */
+internal fun VpnConnectionRequest.matchesFeedGrant(currentBinding: String?, currentProof: String?): Boolean =
+    target.sourceId != JUSTIN_SOURCE_ID || (binding != null && binding == currentBinding &&
+        managedProof != null && managedProof == currentProof)

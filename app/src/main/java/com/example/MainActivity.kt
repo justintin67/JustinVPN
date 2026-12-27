@@ -46,6 +46,7 @@ import com.example.vpn.HomeAction
 import com.example.vpn.homeAction
 import com.example.vpn.GuidedRoute
 import com.example.vpn.PendingConsent
+import com.example.vpn.ManagedFeedAuthority
 import com.example.vpn.VpnRuntimeSettings
 import com.example.vpn.target
 import com.example.vpn.afterLocationUpdate
@@ -219,8 +220,9 @@ fun VpnAppRoot(
     var guidedServerList by rememberSaveable { mutableStateOf(false) }
     var pendingAction by rememberSaveable { mutableStateOf<String?>(null) }
     fun savePermission(target: ConnectionTarget, wifi: Boolean, smart: Boolean) {
+        val binding = JustinAccount.binding().takeIf { target.sourceId == JUSTIN_SOURCE_ID }
         pendingAction = PendingConsent(target, wifi, beginner, smart, VpnRuntimeSettings.revision(context),
-            JustinAccount.binding().takeIf { target.sourceId == JUSTIN_SOURCE_ID }).encode()
+            binding, ManagedFeedAuthority.proof(binding)).encode()
     }
     var switchTarget by remember { mutableStateOf<Pair<ConnectionTarget, Boolean>?>(null) }
 
@@ -231,7 +233,7 @@ fun VpnAppRoot(
         pendingAction = null
         if (action != null && action.accepts(result.resultCode == Activity.RESULT_OK &&
                 VpnService.prepare(context) == null, beginner, VpnRuntimeSettings.revision(context)) &&
-                action.sameSession(JustinAccount.binding()) && viewModel.hasCandidates(action.target, beginner)) {
+                action.sameGrant(JustinAccount.binding(), ManagedFeedAuthority.proof(action.binding)) && viewModel.hasCandidates(action.target, beginner)) {
             if (action.wifi) viewModel.setAutoWifi(context, true, action.target, beginner)
             else viewModel.startConnection(context, action.target, forceSmart = action.smart, guided = beginner)
         } else {
@@ -283,8 +285,7 @@ fun VpnAppRoot(
         }
     }
     val waitingForAccess by com.example.vpn.SimpleVpnService.waiting.collectAsStateWithLifecycle()
-    val isConnectionActive = waitingForAccess || uiState.status == ConnectionStatus.CONNECTED ||
-        uiState.status == ConnectionStatus.CONNECTING
+    val isConnectionActive = waitingForAccess || uiState.status != ConnectionStatus.DISCONNECTED
     val onConnectToggle = {
         viewModel.cancelStartup()
         when (homeAction(uiState.status, waitingForAccess, pendingAction != null)) {
@@ -477,7 +478,21 @@ fun VpnAppRoot(
                 if (uiState.status == ConnectionStatus.DISCONNECTED && !waitingForAccess) rememberRoute(guidedSource, choice)
                 else if (connected && activeTarget != target) switchTarget = target to (target.profileKey == null)
             }, account = { showServerPicker = false; selectedTabIndex = 3 },
-            servers = { guidedServerList = true; showServerPicker = true })
+            servers = { guidedServerList = true; showServerPicker = true },
+            connectWhitelist = { target ->
+                viewModel.cancelStartup()
+                when (uiState.status) {
+                    ConnectionStatus.CONNECTED -> {
+                        if (activeTarget != target) switchTarget = target to false
+                        else showServerPicker = false
+                    }
+                    ConnectionStatus.DISCONNECTED -> {
+                        showServerPicker = false
+                        if (!waitingForAccess) connect(target, false)
+                    }
+                    else -> Unit
+                }
+            })
     } else if (showServerPicker) {
         ProfileBrowserDialog(title = uiText(R.string.jv_connection_picker),
             onDismiss = { showServerPicker = false }) {
@@ -490,7 +505,7 @@ fun VpnAppRoot(
                         else viewModel.selectTarget(context, target)
                         showServerPicker = false
                     } },
-                    allowCatalog = !beginner,
+                    allowCatalog = !beginner, phoneWhitelist = true,
                     onConnect = { target, smart -> closeThen {
                         viewModel.cancelStartup()
                         when (uiState.status) {

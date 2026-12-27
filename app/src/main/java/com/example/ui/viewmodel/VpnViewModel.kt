@@ -126,6 +126,7 @@ class VpnViewModel(
     val selectedProfile: StateFlow<VlessRealityProfile?> = _selectedProfile.asStateFlow()
     private val _uiState = MutableStateFlow(
         VpnUiState(
+            status = SimpleVpnService.serviceStatus.value,
             endpoints = emptyList(),
         )
     )
@@ -215,7 +216,7 @@ class VpnViewModel(
         val device = access.deviceId?.takeIf { access.permits() } ?: return
         val token = JustinAccount.credential(device) ?: return
         val ownerSession = JustinAccount.binding() ?: return
-        fun stillOwner() = canUseManaged(device) && JustinAccount.binding() == ownerSession
+        fun stillOwner() = JustinAccount.access.value.permits() && JustinAccount.binding() == ownerSession
         viewModelScope.launch {
             subscriptionRefreshMutex.withLock {
                 if (!stillOwner()) return@withLock
@@ -229,8 +230,9 @@ class VpnViewModel(
                 _managedDownloadFailure.value = null
                 val cache = ManagedProfileCache(context)
                 try {
-                    if (_profiles.value.isEmpty()) {
-                        val saved = withContext(Dispatchers.IO) { runCatching { cache.load(device) }.getOrDefault(emptyList()) }
+                    val cachedProof = ManagedFeedAuthority.proof(ownerSession)
+                    if (cachedProof != null && _profiles.value.isEmpty()) {
+                        val saved = withContext(Dispatchers.IO) { runCatching { cache.load(device, cachedProof) }.getOrDefault(emptyList()) }
                         if (saved.isNotEmpty() && stillOwner()) {
                             val target = _selectedTarget.value.takeIf { it.addressCatalog && it.sourceId == JUSTIN_SOURCE_ID }
                             val base = target?.let { choice ->
@@ -241,7 +243,9 @@ class VpnViewModel(
                                     runCatching { AddressCatalogStore(context, device, SmartConnectProfileKey.of(base)).read() }.getOrNull()
                                 }
                             } else null
-                            if (stillOwner()) {
+                            if (stillOwner() && ManagedFeedAuthority.permits(ownerSession, cachedProof)) {
+                                profilesBinding = ownerSession
+                                profilesProof = cachedProof
                                 addressCatalog = previous
                                 applyManagedUpdate(SubscriptionParseResult(saved), saved, cached = true)
                             }
@@ -252,15 +256,25 @@ class VpnViewModel(
                         if (!response.getBoolean("isActive")) return@withContext null
                         ManagedSubscriptionStore.validatedUrl(response.getString("subscriptionUrl"))
                     } ?: run { JustinAccount.checkNow(); return@withLock }
-                    val update = subscriptionRepository.loadUpdate(url, compareImport = force, managedDeviceId = device)
+                    val (update, proof) = ManagedFeedAuthority.refresh(ownerSession, ::stillOwner,
+                        { JustinAccount.purgeRetainedGrant(device, ownerSession) },
+                        { JustinAccount.binding() == ownerSession && JustinAccount.access.value.deviceId == device }) {
+                        subscriptionRepository.loadUpdate(url, compareImport = force, managedDeviceId = device)
+                    }
+                    if (proof == null) return@withLock
                     if (stillOwner() && update.profiles.isNotEmpty()) {
                         val snapshot = _profiles.value
                         val stored = withContext(Dispatchers.Default) {
-                            SubscriptionRefreshPolicy.reconcile(snapshot, update)
+                            SubscriptionRefreshPolicy.reconcile(if (profilesBinding == ownerSession && profilesProof == proof) snapshot else emptyList(), update)
                         }
                         if (!stillOwner() || _profiles.value !== snapshot) return@withLock
-                        withContext(Dispatchers.IO) { cache.save(device, stored) }
-                        if (stillOwner()) applyManagedUpdate(update, stored)
+                        withContext(Dispatchers.IO) { cache.save(device, stored, ownerSession, proof) }
+                        if (stillOwner() && ManagedFeedAuthority.permits(ownerSession, proof)) {
+                            if (proof != profilesProof || profilesBinding != ownerSession) addressCatalog = null
+                            profilesBinding = ownerSession
+                            profilesProof = proof
+                            applyManagedUpdate(update, stored)
+                        }
                     } else if (stillOwner()) {
                         _managedDownloadFailure.value = SubscriptionHwidFailure.NONE
                     }
@@ -271,10 +285,19 @@ class VpnViewModel(
                         else SafeDiagnostics.failureReason(e)
                     android.util.Log.w("VpnViewModel", "Managed subscription refresh failed; reason=$reason")
                     if (stillOwner()) {
+                        if (ManagedFeedAuthority.proof(ownerSession) == null) {
+                            invalidateManagedStartup()
+                            profilesBinding = null
+                            profilesProof = null
+                            _profiles.value = emptyList()
+                            addressCatalog = null
+                            if (_selectedTarget.value.sourceId == JUSTIN_SOURCE_ID) _selectedProfile.value = null
+                        }
                         _managedDownloadFailure.value = (e as? SubscriptionHttpException)?.hwidFailure
                             ?: SubscriptionHwidFailure.NONE
                     }
-                    if (e is JustinAccountError && e.status in listOf(401, 403)) JustinAccount.checkNow()
+                    if (e is JustinAccountError && e.suspended) JustinAccount.noteSuspension(device, ownerSession, e)
+                    else if (e is JustinAccountError && e.status in listOf(401, 403)) JustinAccount.checkNow()
                 } finally {
                     _justinRefreshing.value = false
                 }
@@ -282,9 +305,13 @@ class VpnViewModel(
         }
     }
 
+    private var profilesBinding: String? = null
+    private var profilesProof: String? = null
+
     private fun canUseManaged(device: String? = JustinAccount.access.value.deviceId): Boolean {
         val access = JustinAccount.access.value
-        return device != null && access.deviceId == device && access.permits()
+        return device != null && access.deviceId == device && access.permits() &&
+            profilesBinding == JustinAccount.binding() && ManagedFeedAuthority.permits(profilesBinding, profilesProof)
     }
 
     private fun applyManagedUpdate(update: SubscriptionParseResult, updated: List<VlessRealityProfile>,
@@ -305,11 +332,9 @@ class VpnViewModel(
             restoreChoice(_selectedTarget.value, updated.filter(_selectedTarget.value::matchesManagedProfile))
         adoptManagedCountryIfNeeded()
         val target = _selectedTarget.value
-        val displayProfiles = if (target.sourceId == JUSTIN_SOURCE_ID) {
-            candidates(target)
-        } else {
-            updated.filterNot(SmartConnectProfileOrder::manualOnly)
-        }
+        // A managed refresh must not replace the visible selection of another provider.
+        if (target.sourceId != JUSTIN_SOURCE_ID) return
+        val displayProfiles = candidates(target)
         _selectedProfile.value = previousSelection?.let {
             SubscriptionRefreshPolicy.resolve(displayProfiles, SubscriptionRefreshPolicy.choiceKey(it))
         } ?: displayProfiles.firstOrNull()
@@ -351,19 +376,35 @@ class VpnViewModel(
             if (VpnRuntimeSettings.load(app).autoWifi && android.net.VpnService.prepare(app) == null) {
                 SimpleVpnService.updateAutomation(app)
             }
+            // The service can also receive a denial while restoring a saved request.
+            viewModelScope.launch {
+                ManagedFeedAuthority.changes.collect {
+                    val oldBinding = profilesBinding ?: return@collect
+                    if (!ManagedFeedAuthority.permits(oldBinding, profilesProof)) {
+                        invalidateManagedStartup()
+                        profilesBinding = null
+                        profilesProof = null
+                        _profiles.value = emptyList()
+                        addressCatalog = null
+                        if (_selectedTarget.value.sourceId == JUSTIN_SOURCE_ID) _selectedProfile.value = null
+                    }
+                }
+            }
             viewModelScope.launch {
                 var lastExpiry = 0L
                 JustinAccount.access.collect { access ->
                     val owner = access.profileOwner()
-                    if (owner != managedOwner) {
+                    if (owner != managedOwner || profilesBinding != null && profilesBinding != JustinAccount.binding()) {
                         if (owner == null && _selectedTarget.value.sourceId == JUSTIN_SOURCE_ID) {
                             selectTarget(app, ConnectionTarget())
                         }
                         managedOwner = owner
+                        profilesBinding = null
+                        profilesProof = null
                         _managedDownloadFailure.value = null
                         invalidateManagedStartup()
                         _profiles.value = emptyList()
-                        _selectedProfile.value = null
+                        if (_selectedTarget.value.sourceId == JUSTIN_SOURCE_ID) _selectedProfile.value = null
                         addressCatalog = null
                         lastSubscriptionRefreshMs = 0L
                     }
@@ -424,10 +465,10 @@ class VpnViewModel(
     }
 
     internal fun toggleConnection(context: Context) {
-        when (SimpleVpnService.serviceStatus.value) {
-            ConnectionStatus.CONNECTED, ConnectionStatus.CONNECTING -> SimpleVpnService.stopVpn(context)
-            ConnectionStatus.DISCONNECTING -> Unit
-            ConnectionStatus.DISCONNECTED -> startConnection(context, _selectedTarget.value.homeSmart(), forceSmart = true,
+        when (homeAction(SimpleVpnService.serviceStatus.value, SimpleVpnService.waiting.value, false)) {
+            HomeAction.STOP -> SimpleVpnService.stopVpn(context)
+            HomeAction.NONE -> Unit
+            HomeAction.START_SMART -> startConnection(context, _selectedTarget.value.homeSmart(), forceSmart = true,
                 guided = VpnRuntimeSettings.guided(context))
         }
     }
@@ -499,7 +540,8 @@ class VpnViewModel(
                 options = VpnRuntimeSettings.load(context).options,
                 preferLowestDelay = target == measuredStartupTarget && recentDelays.isNotEmpty(),
                 guided = guided, revision = VpnRuntimeSettings.revision(context),
-                binding = JustinAccount.binding().takeIf { target.sourceId == JUSTIN_SOURCE_ID }
+                binding = profilesBinding.takeIf { target.sourceId == JUSTIN_SOURCE_ID },
+                managedProof = profilesProof.takeIf { target.sourceId == JUSTIN_SOURCE_ID }
             )
         )
         measuredStartupTarget = null
@@ -513,6 +555,8 @@ class VpnViewModel(
         addressCatalogMutex.withLock {
             val device = JustinAccount.access.value.deviceId?.takeIf { canUseManaged(it) }
                 ?: throw JustinAccountError(403)
+            val ownerSession = JustinAccount.binding() ?: throw JustinAccountError(401)
+            val proof = profilesProof ?: throw JustinAccountError(403)
             check(profile in _profiles.value && AddressCatalog.supports(profile))
             val token = JustinAccount.credential(device) ?: throw JustinAccountError(401)
             val target = ConnectionTarget(
@@ -525,17 +569,23 @@ class VpnViewModel(
                 val keys = AddressCatalogDevice.keys(context.applicationContext)
                 val store = AddressCatalogStore(context.applicationContext, device, node)
                 val previous = store.read()
-                val payload = JustinAccountApi.request("address-catalog/$node", token, limit = AddressCatalog.MAX_FILE_BYTES.toLong())
+                val payload = try {
+                    JustinAccountApi.request("address-catalog/$node", token, limit = AddressCatalog.MAX_FILE_BYTES.toLong())
+                } catch (e: JustinAccountError) {
+                    if (e.suspended) JustinAccount.noteSuspension(device, ownerSession, e)
+                    throw e
+                }
                 val signer = AddressCatalog.readSigner(BuildConfig.JUSTIN_CATALOG_SIGNER.replace("\\n", "\n"))
                 val now = System.currentTimeMillis() / 1000
                 val next = AddressCatalog.open(
                     payload, keys.pair.private, keys.pair.public as java.security.interfaces.ECPublicKey,
                     signer, device, node, previous, now, keys.agreementProvider, allowEqualRevision = true,
                 )
-                if (next != previous) store.write(next)
+                if (next != previous) store.write(next, ownerSession, proof)
                 next
             }
-            if (!canUseManaged(device)) throw JustinAccountError(403)
+            if (!canUseManaged(device) || JustinAccount.binding() != ownerSession ||
+                !ManagedFeedAuthority.permits(ownerSession, proof)) throw JustinAccountError(403)
             addressCatalog = entry
             target
         }
@@ -581,6 +631,18 @@ class VpnViewModel(
             done()
         }
 
+    private fun managedProbeAuthorization(target: ConnectionTarget): () -> Boolean {
+        if (target.sourceId != JUSTIN_SOURCE_ID) return { true }
+        val binding = profilesBinding
+        val proof = profilesProof
+        return { binding != null && binding == JustinAccount.binding() &&
+            JustinAccount.access.value.permits() && ManagedFeedAuthority.permits(binding, proof) }
+    }
+    private suspend fun <T> scanAuthorized(target: ConnectionTarget, valid: () -> Boolean, work: suspend () -> T): T? =
+        if (target.sourceId == JUSTIN_SOURCE_ID) probeWhileAuthorized(valid,
+            JustinAccount.access.combine(ManagedFeedAuthority.changes) { _, _ -> Unit }, work)
+        else work()
+
     internal fun scanLatency(context: Context, targets: List<ConnectionTarget>, force: Boolean = false) {
         if (!force && latencyJob?.isActive == true) return
         cancelLatencyScan()
@@ -595,6 +657,7 @@ class VpnViewModel(
             candidates(target, includeCdn = force).distinctBy(SmartConnectProfileKey::of)
         }.filterValues { it.isNotEmpty() }
         if (eligible.isEmpty()) return
+        val grants = eligible.keys.associateWith(::managedProbeAuthorization)
         val scan = ++scanSequence
         latencyJob = viewModelScope.launch {
             _latency.update { existing ->
@@ -611,15 +674,17 @@ class VpnViewModel(
                             target.country != null -> ConnectionLatency.COUNTRY_MAX_LATENCY_MS
                             else -> ConnectionLatency.IMPORT_MAX_LATENCY_MS
                         }
+                        val authorized = grants.getValue(target)
                         var index = 0
-                        ConnectionLatency.scan(
+                        scanAuthorized(target, authorized) {
+                            ConnectionLatency.scan(
                             profiles, SystemClock::elapsedRealtime,
                             measure = { profile, timeout ->
                                 index++
-                                probe.measure(profile, timeout, scan, index, target.sourceId != JUSTIN_SOURCE_ID)
+                                probe.measure(profile, timeout, scan, index, target.sourceId != JUSTIN_SOURCE_ID, authorized)
                             },
                             publish = { sample ->
-                                if (network(context) == currentNetwork) {
+                                if (network(context) == currentNetwork && authorized()) {
                                     val ms = sample.milliseconds
                                     lastScans[target] = SystemClock.elapsedRealtime()
                                     _latency.update { scans ->
@@ -637,8 +702,14 @@ class VpnViewModel(
                             budgetMs = if (force) Long.MAX_VALUE else ConnectionLatency.SCAN_BUDGET_MS,
                             profileLimit = if (force) profiles.size else ConnectionLatency.SCAN_PROFILE_LIMIT,
                             reportNoResponse = force,
-                            shouldContinue = { network(context) == currentNetwork }
-                        )
+                            shouldContinue = { network(context) == currentNetwork && authorized() }
+                            )
+                        }
+                        if (!authorized()) {
+                            lastScans.remove(target)
+                            _latency.update { it - target }
+                            continue
+                        }
                         lastScans[target] = SystemClock.elapsedRealtime()
                         _latency.update { scans ->
                             val state = scans[target] ?: return@update scans
@@ -779,7 +850,7 @@ class VpnViewModel(
                     VpnRuntimeSettings.setPausedWifi(context, emptySet())
                 }
                 changeRuntime { it.copy(autoWifi = enabled) }
-                if (!SimpleVpnService.updateAutomation(context)) {
+                if (!SimpleVpnService.updateAutomation(context, rearmWifi = enabled)) {
                     changeRuntime { it.copy(autoWifi = false) }
                     _uiState.update { it.copy(settingsError = "BACKGROUND_START_DENIED") }
                 } else _uiState.update { it.copy(settingsError = null) }
@@ -823,11 +894,12 @@ class VpnViewModel(
         if ((!settings.scanOnLaunch && !settings.connectOnLaunch) || SimpleVpnService.serviceStatus.value != ConnectionStatus.DISCONNECTED) return
         startupManaged = target.sourceId == JUSTIN_SOURCE_ID
         val startupOwner = JustinAccount.binding().takeIf { startupManaged }
+        val startupGrant = managedProbeAuthorization(target)
         val ticket = startupTicket.issue()
         val revision = VpnRuntimeSettings.revision(context)
         fun stillCurrent() = startupTicket.accepts(ticket,
             (target.sourceId != JUSTIN_SOURCE_ID || (_managedStartupReady.value && canUseManaged() &&
-                startupOwner != null && startupOwner == JustinAccount.binding())) &&
+                startupOwner != null && startupOwner == JustinAccount.binding() && startupGrant())) &&
                 ConnectionPolicy.current(guided, VpnRuntimeSettings.guided(context), revision, VpnRuntimeSettings.revision(context)),
             SimpleVpnService.serviceStatus.value == ConnectionStatus.DISCONNECTED)
         startupJob = viewModelScope.launch {
@@ -840,11 +912,13 @@ class VpnViewModel(
                     val scan = ++scanSequence
                     LatencyProbeClient(context.applicationContext).use { probe ->
                         var index = 0
-                        ConnectionLatency.scan(available, SystemClock::elapsedRealtime,
-                            measure = { profile, timeout -> probe.measure(profile, timeout, scan, ++index, target.sourceId != JUSTIN_SOURCE_ID) },
-                            publish = { sample -> sample.milliseconds?.let { measurements[sample.profileKey] = it } },
+                        scanAuthorized(target, startupGrant) {
+                            ConnectionLatency.scan(available, SystemClock::elapsedRealtime,
+                            measure = { profile, timeout -> probe.measure(profile, timeout, scan, ++index, target.sourceId != JUSTIN_SOURCE_ID, ::stillCurrent) },
+                            publish = { sample -> if (stillCurrent()) sample.milliseconds?.let { measurements[sample.profileKey] = it } },
                             maxLatencyMs = 3_000, budgetMs = 12_000, profileLimit = 8,
                             shouldContinue = { network(context) == currentNetwork && stillCurrent() })
+                        }
                     }
                     if (!stillCurrent() || network(context) != currentNetwork) return@launch
                     val key = target.copy(profileKey = null)
@@ -989,17 +1063,23 @@ class VpnViewModel(
                 _uiState.update { it.copy(leakResults = results.toList()) }
                 val nodes = candidates(target, includeCdn = true).distinctBy(SmartConnectProfileKey::of).take(16)
                 val measured = mutableListOf<EndpointPing>()
-                if (nodes.isNotEmpty()) LatencyProbeClient(context).use { probe ->
+                val authorized = managedProbeAuthorization(target)
+                if (nodes.isNotEmpty()) scanAuthorized(target, authorized) {
+                    LatencyProbeClient(context).use { probe ->
                     val scan = ++scanSequence
                     for ((index, profile) in nodes.withIndex()) {
                         if (network(context) != currentNetwork) throw DiagnosticsFailure("NETWORK_CHANGED")
-                        val delay = probe.measure(profile, 6_000, scan, index + 1, target.sourceId != JUSTIN_SOURCE_ID)
+                        if (!authorized()) break
+                        val delay = probe.measure(profile, 6_000, scan, index + 1, target.sourceId != JUSTIN_SOURCE_ID, authorized)
+                        if (!authorized()) break
                         if (network(context) != currentNetwork) throw DiagnosticsFailure("NETWORK_CHANGED")
                         measured += EndpointPing(SubscriptionDisplayText.profileName(profile.label).ifBlank { profile.transport.uppercase() },
                             "${profile.address}:${profile.port}", delay?.toInt() ?: 0, if (delay == null) "NO_RESPONSE_6S" else "VERIFIED_HTTPS")
                         _uiState.update { it.copy(endpoints = measured.toList()) }
                     }
+                    }
                 }
+                if (!authorized()) _uiState.update { it.copy(endpoints = emptyList()) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 _uiState.update { it.copy(diagnosticError = (e as? DiagnosticsFailure)?.code ?: SafeDiagnostics.failureReason(e)) }

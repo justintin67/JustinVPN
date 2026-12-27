@@ -24,6 +24,21 @@ internal fun guidedProfiles(
     }
 }
 
+/** Phone picker always puts the two service locations in explicit ES, SE order.
+ * Legacy or extra locations follow the manual whitelist group. */
+internal fun phoneCountryGroups(countries: List<String>): Pair<List<String>, List<String>> =
+    listOf("ES", "SE").filter { it in countries } to countries.distinct().filterNot { it in setOf("ES", "SE") }
+
+/** Explicit first-party manual choices only; never included in Smart Connect. */
+internal fun guidedWhitelistProfiles(source: String, profiles: List<VlessRealityProfile>): List<VlessRealityProfile> =
+    if (source != JUSTIN_SOURCE_ID) emptyList()
+    else guidedProfiles(profiles, GuidedRoute.CDN).filter(VlessProfileValidator::isValid)
+        .distinctBy(SmartConnectProfileKey::of)
+
+internal fun whitelistManualTarget(profile: VlessRealityProfile) =
+    ConnectionTarget(JUSTIN_SOURCE_ID, SubscriptionDisplayText.managedCountry(profile),
+        SubscriptionRefreshPolicy.choiceKey(profile))
+
 internal fun GuidedRoute.target(source: String, profiles: List<VlessRealityProfile>): ConnectionTarget? {
     val first = guidedProfiles(profiles, this).firstOrNull() ?: return null
     return when (this) {

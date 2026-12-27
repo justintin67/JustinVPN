@@ -6,6 +6,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import com.example.data.model.ConnectionStatus
 import com.example.ui.components.LocalUiLanguage
 import com.example.ui.screens.GuidedPicker
@@ -32,6 +34,34 @@ class HomeSelectionUiTest {
         ui.onNodeWithTag("route_ES").performClick()
         ui.runOnIdle { assertEquals(ConnectionTarget(source,"ES"),choice) }
     }
+    @Test fun beginnerPickerConnectsWhitelistWithExplicitProfileKey() {
+        val cdn = madrid.copy(uuid = "00000000-0000-4000-8000-000000000001",
+            address = "cdn.example.invalid", transport = "xhttp", security = StreamSecurity.TLS,
+            label = "JustinVPN CDN")
+        var choice: ConnectionTarget? = null
+        ui.setContent { MaterialTheme { CompositionLocalProvider(LocalUiLanguage provides "ru") {
+            GuidedPicker(JUSTIN_SOURCE_ID, listOf(madrid, cdn), GuidedRoute.AUTO, {},
+                { _, _ -> error("Must not use Smart Connect") }, {}, {}, { choice = it })
+        } } }
+        ui.onNodeWithTag("route_whitelist_0").assertExists()
+        ui.onNodeWithTag("route_whitelist_0").performClick()
+        ui.runOnIdle { assertEquals(whitelistManualTarget(cdn), choice) }
+    }
+
+    @Test fun unknownAndRetiringCoreNeverOfferAnotherStart() {
+        val state = androidx.compose.runtime.mutableStateOf(ConnectionStatus.DISCONNECTING)
+        ui.setContent { MaterialTheme { CompositionLocalProvider(LocalUiLanguage provides "ru") {
+            HomeScreen(VpnUiState(status = state.value), { error("unexpected start") }, {}, {""}, {""},
+                beginner = true, waiting = true)
+        } } }
+        ui.onNodeWithTag("connection_status_badge").assertTextEquals("Отключение…")
+        ui.onNodeWithTag("vpn_power_button").assertIsNotEnabled()
+        ui.runOnIdle { state.value = ConnectionStatus.NATIVE_FAILED }
+        ui.onNodeWithTag("connection_status_badge").assertTextEquals("Состояние VPN неизвестно")
+        ui.onNodeWithTag("vpn_power_button").assertIsNotEnabled()
+        ui.onNodeWithText("Отключено").assertDoesNotExist()
+    }
+
     @Test fun connectedHomeShowsCountryOfVerifiedProfile() {
         var clicks = 0
         ui.setContent { MaterialTheme { CompositionLocalProvider(LocalUiLanguage provides "ru") {

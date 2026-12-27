@@ -34,8 +34,8 @@ android {
         applicationId = "com.aistudio.vpn.vpxyzt"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("JUSTIN_RELEASE_VERSION_CODE").orNull?.toIntOrNull() ?: 13
-        versionName = providers.gradleProperty("JUSTIN_RELEASE_VERSION_NAME").orNull ?: "1.0.12"
+        versionCode = providers.gradleProperty("JUSTIN_RELEASE_VERSION_CODE").orNull?.toIntOrNull() ?: 19
+        versionName = providers.gradleProperty("JUSTIN_RELEASE_VERSION_NAME").orNull ?: "1.0.18"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         for (key in listOf("JUSTIN_ACCOUNT_API", "JUSTIN_CATALOG_SIGNER", "JUSTIN_BOT_URL")) {
             buildConfigField("String", key, buildStringLiteral(providers.gradleProperty(key).orNull.orEmpty()))
@@ -71,9 +71,9 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     doFirst {
         if (!requireAccount || accountApiAddress.isBlank() ||
             providers.gradleProperty("JUSTIN_PUBLIC_RELEASE").orNull != "true" ||
-            providers.gradleProperty("JUSTIN_RELEASE_VERSION_CODE").orNull != "13" ||
-            providers.gradleProperty("JUSTIN_RELEASE_VERSION_NAME").orNull != "1.0.12") {
-            throw GradleException("Configure your own endpoints locally as documented in docs/BUILD.md; use version 1.0.12 (13).")
+            providers.gradleProperty("JUSTIN_RELEASE_VERSION_CODE").orNull != "19" ||
+            providers.gradleProperty("JUSTIN_RELEASE_VERSION_NAME").orNull != "1.0.18") {
+            throw GradleException("Configure your own endpoints locally as documented in docs/BUILD.md; use version 1.0.18 (19).")
         }
         val botUrl = providers.gradleProperty("JUSTIN_BOT_URL").orNull.orEmpty()
         if (!Regex("https://t\\.me/[A-Za-z][A-Za-z0-9_]{4,31}").matches(botUrl)) {

@@ -24,6 +24,8 @@ internal fun diagnosticMessage(code: String): String = when (code) {
     "VPN_PERMISSION" -> words("VPN не запущен. Для подключения нужно разрешение Android. Повторите вручную.", "VPN did not start. Grant Android VPN permission and retry manually.")
     "VERIFY_ACCOUNT" -> words("Проверьте доступ в аккаунте и заново выберите подключение.", "Check account access and select the connection again.")
     "PARTIAL_SUBSCRIPTION" -> words("Получена часть подписки. Сохранены предыдущие профили. Обновите список ещё раз.", "Partial subscription. Previous profiles retained. Refresh again.")
+    "NATIVE_STATE_UNKNOWN" -> words("Не удалось подтвердить остановку VPN. Новый туннель не запускается. Принудительно остановите JustinVPN через настройки Android, затем откройте приложение. До этого состояние защиты неизвестно.", "VPN shutdown could not be verified. New tunnels are blocked. Force stop JustinVPN in Android settings, then reopen it. Protection state is unknown until then.")
+    "WIFI_PREPARATION_EXHAUSTED" -> words("Автоподключение к этой сети Wi-Fi остановлено после нескольких неудачных проверок. Подключитесь вручную или смените сеть.", "Wi-Fi auto-connect stopped after repeated failed checks. Connect manually or change networks.")
     "WIFI_RESELECT" -> words("После обновления выберите профиль и включите автоподключение в Wi-Fi заново.", "After updating, select a profile and enable Wi-Fi auto-connect again.")
     "SELECT_PROFILE_FIRST" -> words("Сначала выберите доступный профиль и разрешите VPN.", "Select an available profile and grant VPN consent first.")
     "MANUAL_ONLY_PROFILE" -> words("Для автоподключения выберите обычный профиль. Узлы БС и каталог адресов запускаются вручную.", "Select a regular profile for automation. Bypass nodes and address catalogs are started manually.")
@@ -72,7 +74,8 @@ fun DiagnosticsScreen(state: VpnUiState, onRunSpeedTest: () -> Unit, onRunDiagno
             DiagnosticMetric(uiText(R.string.jv_download), if (speed.downloadSpeedMbps > 0) String.format(locale, "%.1f Mbps", speed.downloadSpeedMbps) else "—")
             DiagnosticMetric(uiText(R.string.jv_upload), if (speed.uploadSpeedMbps > 0) String.format(locale, "%.1f Mbps", speed.uploadSpeedMbps) else "—")
             speed.errorCode?.let { GlassSubtitle(diagnosticMessage(it)) }
-            if (state.status != ConnectionStatus.CONNECTED) GlassSubtitle(diagnosticMessage("CONNECT_VPN_FIRST"))
+            if (state.status == ConnectionStatus.NATIVE_FAILED) GlassSubtitle(diagnosticMessage("NATIVE_STATE_UNKNOWN"))
+            else if (state.status != ConnectionStatus.CONNECTED) GlassSubtitle(diagnosticMessage("CONNECT_VPN_FIRST"))
             GlassButton(onClick = onRunSpeedTest, enabled = !busy && state.status == ConnectionStatus.CONNECTED,
                 modifier = Modifier.fillMaxWidth().testTag("run_speed_test_button").auraTouch(!busy)) { Text(uiText(R.string.jv_start_test)) }
         }

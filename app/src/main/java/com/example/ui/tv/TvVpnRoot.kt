@@ -58,12 +58,14 @@ fun TvVpnRoot(
     val access by JustinAccount.access.collectAsStateWithLifecycle()
     fun rememberAction(target: ConnectionTarget, wifi: Boolean) {
         consentGranted = false
+        val binding = JustinAccount.binding().takeIf { target.sourceId == JUSTIN_SOURCE_ID }
         pending = PendingConsent(target, wifi, false, target.profileKey == null,
-            VpnRuntimeSettings.revision(context),
-            JustinAccount.binding().takeIf { target.sourceId == JUSTIN_SOURCE_ID }).encode()
+            VpnRuntimeSettings.revision(context), binding, ManagedFeedAuthority.proof(binding)).encode()
     }
     val busy = waiting || state.status != ConnectionStatus.DISCONNECTED
     val focus = remember { FocusRequester() }
+    val controlsLocked = state.status == ConnectionStatus.DISCONNECTING ||
+        state.status == ConnectionStatus.NATIVE_FAILED
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && pending != null) consentGranted = true
         else {
@@ -98,7 +100,7 @@ fun TvVpnRoot(
         }
         pending = null
         consentGranted = false
-        if (!action.sameSession(JustinAccount.binding())) {
+        if (!action.sameGrant(JustinAccount.binding(), ManagedFeedAuthority.proof(action.binding))) {
             SimpleVpnService.automationFailure(context, "VERIFY_ACCOUNT", false)
             return@LaunchedEffect
         }
@@ -155,7 +157,7 @@ fun TvVpnRoot(
             delay(60_000)
         }
     }
-    LaunchedEffect(page, picker) {
+    LaunchedEffect(page, picker, controlsLocked) {
         if (page == "home" && !picker) { withFrameNanos { }; focus.requestFocus() }
     }
     BackHandler(enabled = page != "home") { page = "home" }
@@ -210,12 +212,21 @@ fun TvVpnRoot(
                     Text(when (state.status) {
                         ConnectionStatus.CONNECTED -> words("Подключено", "Connected")
                         ConnectionStatus.DISCONNECTING -> uiText(R.string.jv_disconnecting)
+                        ConnectionStatus.NATIVE_FAILED -> uiText(R.string.jv_native_failed)
                         ConnectionStatus.CONNECTING -> words("Подключение…", "Connecting…")
-                        else -> words("Отключено", "Disconnected")
+                        ConnectionStatus.DISCONNECTED -> if (waiting) words("Ожидание сети или доступа", "Waiting for network or access")
+                            else words("Отключено", "Disconnected")
                     }, style = MaterialTheme.typography.headlineMedium)
                     if (state.status == ConnectionStatus.CONNECTED) Text(actualServer(active, beginner = false), style = MaterialTheme.typography.titleLarge)
                     if (waiting) Text(words("Ожидание восстановления VPN", "Waiting to reconnect VPN"))
-                    TvAction(if (waiting || state.status == ConnectionStatus.CONNECTING) uiText(R.string.jv_cancel_connection) else if (busy) words("Отключиться", "Disconnect") else "Smart Connect", {
+                    val actionLabel = when {
+                        state.status == ConnectionStatus.NATIVE_FAILED -> uiText(R.string.jv_native_help)
+                        state.status == ConnectionStatus.DISCONNECTING -> uiText(R.string.jv_disconnecting)
+                        waiting || state.status == ConnectionStatus.CONNECTING -> uiText(R.string.jv_cancel_connection)
+                        busy -> words("Отключиться", "Disconnect")
+                        else -> "Smart Connect"
+                    }
+                    TvAction(actionLabel, {
                         when (homeAction(state.status, waiting, pending != null)) {
                             HomeAction.STOP -> {
                                 pending = null; consentGranted = false
@@ -224,11 +235,12 @@ fun TvVpnRoot(
                             HomeAction.START_SMART -> connect(selected.homeSmart())
                             HomeAction.NONE -> Unit
                         }
-                    }, Modifier.fillMaxWidth().focusRequester(focus))
+                    }, Modifier.fillMaxWidth().then(if (controlsLocked) Modifier else Modifier.focusRequester(focus)),
+                        enabled = !controlsLocked)
                     TvAction(words("Выбрать подключение", "Choose connection"), {
                         pending = null; consentGranted = false
                         viewModel.cancelStartup(); picker = true
-                    }, Modifier.fillMaxWidth())
+                    }, Modifier.fillMaxWidth().then(if (controlsLocked) Modifier.focusRequester(focus) else Modifier))
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -252,9 +264,9 @@ fun TvVpnRoot(
 }
 
 @Composable
-private fun TvAction(title: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun TvAction(title: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     var focused by remember { mutableStateOf(false) }
-    OutlinedButton(onClick = onClick, modifier = modifier.heightIn(min = 56.dp).onFocusChanged { focused = it.hasFocus },
+    OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 56.dp).onFocusChanged { focused = it.hasFocus },
         border = BorderStroke(if (focused) 3.dp else 1.dp,
             if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
         colors = ButtonDefaults.outlinedButtonColors(containerColor = if (focused)

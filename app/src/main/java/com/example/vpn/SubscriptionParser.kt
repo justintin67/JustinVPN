@@ -61,8 +61,10 @@ object SubscriptionParser {
                     else -> VlessUriParser.parse(uri, thirdParty)
                 }
                 if (profile == null) {
-                    if (account) incomplete = true
-                    skip(reason ?: "VMESS_OPTIONS")
+                    val intentionalTlsSkip = account && confirmed && reason == "VLESS_TRANSPORT" &&
+                        VlessUriParser.isKnownUnsupportedManagedTls(uri)
+                    if (account && !intentionalTlsSkip) incomplete = true
+                    skip(if (intentionalTlsSkip) "MANAGED_UNSUPPORTED_TLS_TRANSPORT" else reason ?: "VMESS_OPTIONS")
                 } else {
                     require(VlessProfileValidator.isValid(profile))
                     if (confirmed) {

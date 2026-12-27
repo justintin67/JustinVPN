@@ -47,22 +47,22 @@ def main():
         parser.error('--deps is required to run tests')
     src = root / 'app/src/main/java/com/example/vpn'
     tests = root / 'app/src/test/java/com/example/vpn'
-    names = '''VlessRealityProfile VlessRealityProfileJson VlessUriParser VlessEncryption
+    names = '''SupportMail VlessRealityProfile VlessRealityProfileJson VlessUriParser VlessEncryption
         VlessProfileValidator VmessUriParser ImportedTlsSettings BoundedProfileJson XhttpTuning
-        ManagedLocation SubscriptionRepository SubscriptionParser SubscriptionParseResult SubscriptionRefreshPolicy SubscriptionClient
+        GrantRetentionPolicy ManagedFeedAuthority ManagedLocation SubscriptionRepository SubscriptionParser SubscriptionParseResult SubscriptionRefreshPolicy SubscriptionClient
         ConnectionSources SmartConnectProfileKey SmartConnectProfileOrder SmartConnectAttemptQueue
         SmartConnectFailureHistory SmartConnectAdaptiveHistory SmartConnectAttemptOutcome
         CustomDomainRules XrayConfigBuilder JustinRuRoutingDomains XrayConnectivityProbe SafeDiagnostics GeoDataIntegrity
         RoutingProfilesSettings CustomDomainRoutingSettings RuRoutingSettings SplitTunnelingSettings
         ConnectionLatency PublicEndpoint PublicSubscriptionClient ImportedSubscriptionLoader ManualVlessInput
         JustinAccess DeviceTrialHistory AccountStatusDetails GuidedMode ConnectionPolicy VpnRuntimePolicy VpnRuntimeSettings VpnResumeSelection DnsWire TunnelDiagnostics'''.split()
-    classes = '''VlessUriParserTest SubscriptionParserTest SubscriptionPipelineTest
+    classes = '''Candidate1014Test SupportMailTest VlessUriParserTest SubscriptionParserTest SubscriptionPipelineTest
         XrayConfigBuilderTest VlessRealityProfileJsonTest SubscriptionRefreshSafetyTest
         SubscriptionClientTest SmartConnectProfileOrderTest SmartConnectAttemptQueueTest
         SmartConnectSelectionHistoryTest SmartConnectAdaptiveHistoryTest CustomDomainRulesTest
         CustomDomainRoutingConfigTest SafeDiagnosticsTest XrayConnectivityProbeTest
         GeoDataIntegrityTest CdnProtocolIntegrationTest ImportedConnectionsTest SubscriptionImportRegressionTest
-        MadridSelectionTest ManagedLocationTest HomeSelectionTest ConnectionPolicyTest ManagedSubscriptionHttpTest JustinAccessContinuityTest Audit109Test DeviceTrialHistoryTest AccountStatusDetailsTest GuidedModeTest JustinRuRoutingTest GlobalRoutingRulesTest VpnRuntimePolicyTest TunnelDiagnosticsTest'''.split()
+        MadridSelectionTest ManagedLocationTest HomeSelectionTest ConnectionPolicyTest GrantRetentionPolicyTest ManagedSubscriptionHttpTest JustinAccessContinuityTest Audit109Test DeviceTrialHistoryTest AccountStatusDetailsTest GuidedModeTest JustinRuRoutingTest GlobalRoutingRulesTest VpnRuntimePolicyTest TunnelDiagnosticsTest'''.split()
     cp = os.pathsep.join(str(p) for folder in args.deps for p in sorted(folder.resolve().glob('*.jar')))
     files = [src / (name + '.kt') for name in names] + [tests / (name + '.kt') for name in classes]
     with tempfile.TemporaryDirectory(prefix='justin-protocol-tests-') as folder:

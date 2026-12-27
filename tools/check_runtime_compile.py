@@ -11,7 +11,10 @@ STUBS = {
 'Context.kt': '''package android.content
 import java.io.File
 open class Context {
- companion object { const val MODE_PRIVATE=0; const val NOTIFICATION_SERVICE="notification" }
+ companion object { const val MODE_PRIVATE=0; const val NOTIFICATION_SERVICE="notification"; const val BIND_AUTO_CREATE=1 }
+ val noBackupFilesDir: File get()=error("stub")
+ fun unbindService(connection:ServiceConnection) {}
+ fun bindService(i:Intent,c:ServiceConnection,f:Int):Boolean=error("stub")
  val applicationContext: Context get()=error("stub")
  val packageName: String get()=error("stub")
  val filesDir: File get()=error("stub")
@@ -30,6 +33,13 @@ class Intent(context:Context, type:Class<*>) {
  fun getStringExtra(key:String):String?=error("stub")
  companion object { const val FLAG_ACTIVITY_SINGLE_TOP=1; const val FLAG_ACTIVITY_CLEAR_TOP=2
  const val ACTION_BOOT_COMPLETED="BOOT"; const val ACTION_MY_PACKAGE_REPLACED="REPLACED" }
+}
+class ComponentName
+interface ServiceConnection {
+ fun onServiceConnected(name:ComponentName,binder:android.os.IBinder)
+ fun onServiceDisconnected(name:ComponentName)
+ fun onBindingDied(name:ComponentName)
+ fun onNullBinding(name:ComponentName)
 }
 abstract class BroadcastReceiver { abstract fun onReceive(context:Context,intent:Intent) }
 interface SharedPreferences {
@@ -52,7 +62,7 @@ open class Service:android.content.Context() {
 }
 class Notification
 class NotificationChannel(id:String,name:String,importance:Int) { var description:String=""; fun setShowBadge(value:Boolean) {} }
-class NotificationManager { companion object { const val IMPORTANCE_LOW=1 }; fun createNotificationChannel(c:NotificationChannel) {}; fun notify(id:Int,n:Notification) {} }
+class NotificationManager { companion object { const val IMPORTANCE_LOW=1 }; fun createNotificationChannel(c:NotificationChannel) {}; fun notify(id:Int,n:Notification) {}; fun cancel(id:Int) {} }
 class PendingIntent { companion object { const val FLAG_IMMUTABLE=1; const val FLAG_UPDATE_CURRENT=2
  fun getActivity(c:android.content.Context,n:Int,i:android.content.Intent,flags:Int):PendingIntent=error("stub")
  fun getService(c:android.content.Context,n:Int,i:android.content.Intent,flags:Int):PendingIntent=error("stub") } }
@@ -87,8 +97,28 @@ open class VpnService:android.app.Service() {
 object Build { object VERSION { const val SDK_INT=36 }; object VERSION_CODES { const val Q=29; const val O=26 } }
 object SystemClock { fun elapsedRealtime():Long=error("stub") }
 class Looper { companion object { fun getMainLooper():Looper=error("stub") } }
-class Handler(looper:Looper)
+class Handler(looper:Looper, callback:((Message)->Boolean)?=null)
+interface IBinder
+class Bundle {
+ fun getString(k:String):String?=error("stub")
+ fun getLong(k:String):Long=error("stub")
+ fun putString(k:String,v:String) {}; fun putLong(k:String,v:Long) {}
+ fun putBoolean(k:String,v:Boolean) {}; fun putInt(k:String,v:Int) {}
+}
+class Messenger(channel:Any) { fun send(m:Message) {} }
+class Message { var data=Bundle(); var what=0; var replyTo:Messenger?=null
+ companion object { fun obtain(h:Handler?, what:Int)=Message() } }
+class RemoteException:Exception()
 class ParcelFileDescriptor { val fd:Int get()=error("stub"); fun close() {} }
+''',
+'KeyStore.kt': '''package android.security.keystore
+object KeyProperties { const val PURPOSE_AGREE_KEY=64 }
+class KeyGenParameterSpec:java.security.spec.AlgorithmParameterSpec {
+ class Builder(alias:String, purpose:Int) {
+  fun setAlgorithmParameterSpec(spec:java.security.spec.AlgorithmParameterSpec)=this
+  fun build()=KeyGenParameterSpec()
+ }
+}
 ''',
 'System.kt': 'package android.system\nobject Os { fun rename(a:String,b:String) {} }; object OsConstants { const val IPPROTO_TCP=6; const val IPPROTO_UDP=17 }',
 'Util.kt': '''package android.util
@@ -129,17 +159,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
 class CoreCallbackHandler(val onStartup:()->Unit={},val onShutdown:()->Unit={},val onStatusChange:(Long)->Unit={})
 class EncryptedSubscriptionFile(c:Context,n:String,k:String,l:Int) { fun read():ByteArray?=error("stub"); fun write(b:ByteArray) {}; fun delete() {} }
 class ImportedSubscriptionStore(c:Context) { fun load():List<ImportedSubscription> = error("stub") }
-class AddressCatalogEntry { fun forProfile(d:String,p:VlessRealityProfile,t:Long):VlessRealityProfile?=error("stub") }
-class AddressCatalogStore(c:Context,d:String,n:String) { fun read():AddressCatalogEntry?=error("stub"); fun write(e:AddressCatalogEntry) {} }
-object AddressCatalogDevice { val supported=true; fun publicPem(c:Context):String=error("stub"); class Keys { val pair:java.security.KeyPair get()=error("stub"); val agreementProvider:java.security.Provider? get()=error("stub") }; fun keys(c:Context):Keys=error("stub") }
-object AddressCatalog { const val MAX_FILE_BYTES=100; fun supports(p:VlessRealityProfile)=true; fun readSigner(s:String):java.security.PublicKey=error("stub")
+data class AddressCatalogEntry(val nodeId:String,val address:String,val revision:Long,val expiresAt:Long,val signerId:String,val sourceId:String) {
+ fun forProfile(d:String,p:VlessRealityProfile,t:Long):VlessRealityProfile?=error("stub") }
+object AddressCatalog { fun publicKeyPem(p:java.security.interfaces.ECPublicKey):String=error("stub")
+const val MAX_FILE_BYTES=100; fun supports(p:VlessRealityProfile)=true; fun readSigner(s:String):java.security.PublicKey=error("stub")
 fun open(p:String,privateKey:java.security.PrivateKey,publicKey:java.security.interfaces.ECPublicKey,signer:java.security.PublicKey,device:String,node:String,previous:AddressCatalogEntry?,now:Long,provider:java.security.Provider?,allowEqualRevision:Boolean):AddressCatalogEntry=error("stub") }
 data class ImportedSubscriptionsState(val items:List<ImportedSubscription> = emptyList(),val ready:Boolean=false)
 class ImportedSubscriptions(s:kotlinx.coroutines.CoroutineScope) { val state=MutableStateFlow(ImportedSubscriptionsState()); fun initialize(c:Context) {}; fun clearError() {}
 fun add(c:Context,i:String,n:String,d:()->Unit) {}; fun refresh(c:Context,id:String) {}; fun edit(c:Context,id:String,n:String,i:String,d:()->Unit) {}
 fun setPinned(c:Context,id:String,p:Boolean) {}; fun remove(c:Context,id:String,d:()->Unit) {} }
 object ManagedSubscriptionStore { fun validatedUrl(s:String):String=error("stub") }
-class LatencyProbeClient(c:Context):AutoCloseable { suspend fun measure(p:VlessRealityProfile,t:Long,s:Int,i:Int,b:Boolean):Long?=error("stub"); override fun close() {} }
+object LatencyProbeService {
+ const val MEASURE=1; const val CANCEL=2; const val RESULT=3; const val NO_RESPONSE=-1L; const val BUSY=-2L
+ const val REQUEST_ID="request"; const val PROFILE="profile"; const val DEADLINE="deadline"; const val LATENCY="latency"
+ const val SCAN_ID="scan"; const val INDEX="index"; const val IMPORTED="imported"
+}
 ''',
 }
 
@@ -154,11 +188,11 @@ def main():
     ROOT=args.root.resolve(); DEPS=args.deps.resolve()
     cp = os.pathsep.join(str(p) for p in sorted(DEPS.glob('*.jar')))
     names = '''VlessRealityProfile VlessRealityProfileJson VlessUriParser VlessEncryption VlessProfileValidator VmessUriParser ImportedTlsSettings
-    BoundedProfileJson XhttpTuning ManagedLocation SubscriptionRepository SubscriptionParser SubscriptionParseResult SubscriptionRefreshPolicy SubscriptionClient ConnectionSources
+    BoundedProfileJson XhttpTuning GrantRetentionPolicy ManagedFeedAuthority ManagedLocation SubscriptionRepository SubscriptionParser SubscriptionParseResult SubscriptionRefreshPolicy SubscriptionClient ConnectionSources
     SmartConnectProfileKey SmartConnectProfileOrder SmartConnectAttemptQueue SmartConnectFailureHistory SmartConnectAdaptiveHistory SmartConnectAttemptOutcome
     CustomDomainRules XrayConfigBuilder JustinRuRoutingDomains XrayConnectivityProbe SafeDiagnostics GeoDataIntegrity RoutingProfilesSettings
     CustomDomainRoutingSettings RuRoutingSettings SplitTunnelingSettings ConnectionLatency PublicEndpoint PublicSubscriptionClient ImportedSubscriptionLoader ManualVlessInput
-    JustinAccount JustinAccess AccountStatusDetails DeviceTrialHistory ConnectionPolicy VpnRuntimePolicy VpnRuntimeSettings VpnResumeSelection DnsWire TunnelDiagnostics VpnResumeStore GuidedMode VpnBootReceiver SimpleVpnService'''.split()
+    JustinAccount JustinAccess AccountStatusDetails DeviceTrialHistory ConnectionPolicy VpnRuntimePolicy VpnRuntimeSettings VpnResumeSelection DnsWire TunnelDiagnostics VpnResumeStore GuidedMode VpnBootReceiver SimpleVpnService LatencyProbeClient AddressCatalogDevice SupportMail'''.split()
     sources = [ROOT/'app/src/main/java/com/example/vpn'/f'{name}.kt' for name in names]
     sources += [ROOT/'app/src/main/java/com/example'/p for p in (
         'ui/viewmodel/VpnViewModel.kt', 'data/model/VpnModels.kt', 'data/repository/VpnRepository.kt')]

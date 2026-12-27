@@ -1,5 +1,47 @@
 package com.example.vpn
 
+import com.example.data.model.ConnectionStatus
+import kotlinx.coroutines.Job
+
+/** Executed on the dedicated cleanup scope. Never close the TUN under a blocked worker.
+ * A controller returning false is the library's report, not independent evidence of process death. */
+internal object OrderedTunnelShutdown {
+    suspend fun release(startup: Job?, probe: Job?, running: (() -> Boolean)?,
+                        stop: () -> Unit, close: () -> Unit): Boolean {
+        probe?.cancel()
+        startup?.join()
+        probe?.join()
+        if (running != null) {
+            if (running()) stop()
+            if (running()) return false
+        }
+        close()
+        return true
+    }
+}
+
+/** Access only under the process lifecycle lock. A controller can report startup more than once. */
+internal class CoreSignals {
+    private var started = false
+    private var ended = false
+    fun claimStartup(): Boolean {
+        if (started || ended) return false
+        started = true
+        return true
+    }
+    fun shutdown() { ended = true }
+    fun canPublish() = started && !ended
+}
+
+internal object MonitorPolicy {
+    fun checkHealth(reconnect: Boolean, system: Boolean, online: Boolean) = online && (reconnect || system)
+    // Idle Wi-Fi listeners wake from the network callback. Keep short retry pacing while working.
+    fun interval(status: ConnectionStatus, want: Boolean, untilRetry: Long = 0L): Long {
+        if (status != ConnectionStatus.DISCONNECTED || want) return 1_000L
+        return if (untilRetry > 0) minOf(10_000L, untilRetry) else 10_000L
+    }
+}
+
 /** Small runtime options; no additional native engine or protocol is bundled. */
 internal data class VpnRuntimeOptions(val dnsServer: String = "1.1.1.1", val mtu: Int = 1500) {
     init {
@@ -30,6 +72,73 @@ internal class WifiAutoConnectGate(pausedNetworks: Set<String> = emptySet()) {
         return (eligibleNetworks.intersect(networks) - paused).isNotEmpty()
     }
     @Synchronized fun snapshot(): Set<String> = paused.toSet()
+}
+
+/** A Wi-Fi network gets a finite preparation budget, including failed subscription loads.
+ * Reset only after the actual Wi-Fi network epoch changes (not LTE churn or UI refresh).
+ */
+internal class WifiPreparationBudget {
+    enum class Claim { ALLOWED, EXHAUSTED, WAIT }
+    private var epoch: Long? = null
+    private var attempts = 0
+    private var since = 0L
+    private var reported = false
+    /** Called only by an explicit new Wi-Fi selection, never an automatic UI/boot refresh. */
+    fun rearm() { epoch = null }
+    fun claim(now: Long, networkEpoch: Long): Claim {
+        if (epoch != networkEpoch) {
+            epoch = networkEpoch; attempts = 0; since = now; reported = false
+        }
+        if (attempts < RecoverySession.MAX_RETRIES && now - since < RecoverySession.MAX_WAIT_MS) {
+            attempts++
+            return Claim.ALLOWED
+        }
+        if (reported) return Claim.WAIT
+        reported = true
+        return Claim.EXHAUSTED
+    }
+}
+
+/** A watchdog cannot interrupt native code. Once shutdown is uncertain, this process
+ * may not start another controller or claim the existing TUN is safe to close.
+ */
+internal class NativeLifecycleGate {
+    // The ticket spans Android Service instances; an old owner may finish only its own destruction.
+    class DestroyTicket internal constructor() {
+        val completed = kotlinx.coroutines.CompletableDeferred<Unit>()
+    }
+    @Volatile private var destruction: DestroyTicket? = null
+    fun pendingDestroy(): DestroyTicket? = destruction
+    fun canStartController() = permitsStart() && destruction == null
+    @Synchronized fun beginDestroy(): DestroyTicket? {
+        if (destruction != null) return null
+        return DestroyTicket().also { destruction = it }
+    }
+    @Synchronized fun finishDestroy(ticket: DestroyTicket, cleanup: kotlinx.coroutines.Job?): com.example.data.model.ConnectionStatus? {
+        if (destruction !== ticket || cleanup?.isCompleted == false) return null
+        if (cleanup?.isCancelled == true) quarantine()
+        destruction = null
+        return settledStatus(false)
+    }
+    fun settledStatus(releasing: Boolean) = when {
+        failed -> ConnectionStatus.NATIVE_FAILED
+        releasing || pendingDestroy() != null -> ConnectionStatus.DISCONNECTING
+        else -> ConnectionStatus.DISCONNECTED
+    }
+    @Volatile private var failed = false
+    fun permitsStart() = !failed
+    // Cancel only the bounded observer; never cancel/join the native worker as a child.
+    suspend fun observeCleanup(worker: kotlinx.coroutines.Job, timeoutMs: Long = CLEANUP_TIMEOUT_MS): Boolean =
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { worker.join(); true } ?: false
+    @Synchronized fun quarantine(): Boolean {
+        if (failed) return false
+        failed = true
+        return true
+    }
+    companion object {
+        const val MANUAL_START_TIMEOUT_MS = 35_000L
+        const val CLEANUP_TIMEOUT_MS = 12_000L
+    }
 }
 
 internal class ReconnectBackoff {

@@ -46,6 +46,7 @@ fun StatusBadge(
         ConnectionStatus.CONNECTED -> Triple(NeonGreen.copy(alpha = 0.15f), NeonGreen, "SECURE & ENCRYPTED")
         ConnectionStatus.CONNECTING -> Triple(AmberWarning.copy(alpha = 0.15f), AmberWarning, "ESTABLISHING TUNNEL...")
         ConnectionStatus.DISCONNECTING -> Triple(AmberWarning.copy(alpha = 0.15f), AmberWarning, "DISCONNECTING...")
+        ConnectionStatus.NATIVE_FAILED -> Triple(AmberWarning.copy(alpha = 0.15f), AmberWarning, "VPN STATE UNKNOWN")
         ConnectionStatus.DISCONNECTED -> Triple(DangerRed.copy(alpha = 0.15f), DangerRed, "UNPROTECTED")
     }
 

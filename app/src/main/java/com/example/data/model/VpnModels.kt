@@ -4,7 +4,8 @@ enum class ConnectionStatus {
     DISCONNECTED,
     CONNECTING,
     CONNECTED,
-    DISCONNECTING
+    DISCONNECTING,
+    NATIVE_FAILED
 }
 
 enum class ServerCategory(val label: String) {

@@ -40,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -61,6 +62,7 @@ class SimpleVpnService : VpnService() {
         const val ACTION_SMART_CONNECT = "com.example.vpn.SMART_CONNECT"
         private const val ACTION_AUTOMATION = "com.example.vpn.AUTOMATION"
         private const val EXTRA_CONNECTION_ID = "extra_connection_id"
+        private const val EXTRA_WIFI_REARM = "extra_wifi_rearm"
         // This service runs in the app process. Keep large subscription lists and credentials
         // out of Android service intents and pass only a single-use request ID.
         private val pendingConnections = android.util.LruCache<String, VpnConnectionRequest>(4)
@@ -79,6 +81,12 @@ class SimpleVpnService : VpnService() {
         // A destroyed Service may still be releasing its native Xray/TUN resources.
         // Wait for that cleanup before reusing them in the same process.
         @Volatile private var processCleanupJob: Deferred<Unit>? = null
+        private val nativeGate = NativeLifecycleGate()
+        // Serialize old and new Service instances as well as native cleanup completion.
+        private val processLifecycleLock = Any()
+        // If native shutdown throws or still reports running, retain the controller
+        // and FD until process exit. Never close beneath potentially live native code.
+        @Volatile private var retainedNativeResources: Pair<CoreController?, ParcelFileDescriptor?>? = null
 
         private val _serviceStatus = MutableStateFlow(ConnectionStatus.DISCONNECTED)
         val serviceStatus: StateFlow<ConnectionStatus> = _serviceStatus
@@ -124,9 +132,10 @@ class SimpleVpnService : VpnService() {
             }
         }
 
-        internal fun updateAutomation(context: Context): Boolean {
+        internal fun updateAutomation(context: Context, rearmWifi: Boolean = false): Boolean {
             val ok = try {
             val intent = Intent(context, SimpleVpnService::class.java).setAction(ACTION_AUTOMATION)
+            if (rearmWifi) intent.putExtra(EXTRA_WIFI_REARM, "explicit")
             val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 context.startForegroundService(intent) else context.startService(intent)
             started != null
@@ -152,6 +161,11 @@ class SimpleVpnService : VpnService() {
 
         @Synchronized
         internal fun startConnection(context: Context, request: VpnConnectionRequest): Boolean {
+            if (!nativeGate.permitsStart()) {
+                automationFailure(context, "NATIVE_STATE_UNKNOWN", false)
+                return true // handled terminally; do not overwrite with generic start failure
+            }
+            if (!nativeGate.canStartController()) return true
             if (request.profiles.isEmpty()) return false
             // A second tap before onStartCommand must not enqueue another start.
             if (_serviceStatus.value != ConnectionStatus.DISCONNECTED || _waiting.value || pendingConnections.snapshot().isNotEmpty()) return true
@@ -191,7 +205,7 @@ class SimpleVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // Cleanup must outlive serviceScope cancellation while native startup/stop runs.
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val lifecycleLock = Any()
+    private val lifecycleLock = processLifecycleLock
 
     private var vpnInterface: ParcelFileDescriptor? = null
     private var coreController: CoreController? = null
@@ -206,14 +220,16 @@ class SimpleVpnService : VpnService() {
         if (request.target.sourceId != JUSTIN_SOURCE_ID) return true
         val access = JustinAccount.access.value
         return request.binding != null && request.binding == JustinAccount.binding() &&
-            request.managedDevice == access.deviceId && access.permits()
+            request.managedDevice == access.deviceId && access.permits() &&
+            request.matchesFeedGrant(JustinAccount.binding(), ManagedFeedAuthority.proof(request.binding))
     }
 
     private fun reviewGrant(request: VpnConnectionRequest, state: JustinAccess) {
         synchronized(lifecycleLock) {
             if (activeRequest !== request || stopping || revoked) return
             val decision = ConnectionPolicy.recovery(state, SystemClock.elapsedRealtime(),
-                state.deviceId == request.managedDevice && request.binding != null && request.binding == JustinAccount.binding(),
+                state.deviceId == request.managedDevice && request.binding != null && request.binding == JustinAccount.binding() &&
+                    request.matchesFeedGrant(JustinAccount.binding(), ManagedFeedAuthority.proof(request.binding)),
                 wantConnection, recovery.canRecover(VpnRuntimeSettings.load(this).reconnect, systemRecovery()),
                 false, isCurrentMode(request))
             if (decision == RecoveryDecision.WAIT || decision == RecoveryDecision.CANCEL) {
@@ -234,6 +250,7 @@ class SimpleVpnService : VpnService() {
     @Volatile private var wantConnection = false
     @Volatile private var revoked = false
     private var automationJob: Job? = null
+    private val monitorWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     @Volatile private var preparingRequest: Job? = null
     private val backoff = ReconnectBackoff()
     private val recovery = RecoverySession()
@@ -244,6 +261,8 @@ class SimpleVpnService : VpnService() {
     private var lastSystemStatusAt = 0L
     private val healthWindow = TunnelHealthWindow()
     private var networkEpoch = 0L
+    private var wifiEpoch = 0L
+    private val wifiPreparation = WifiPreparationBudget()
     private val physicalNetworks = java.util.concurrent.ConcurrentHashMap<Network, NetworkCapabilities>()
     @Volatile private lateinit var wifiGate: WifiAutoConnectGate
     private var networkCallbackRegistered = false
@@ -253,14 +272,19 @@ class SimpleVpnService : VpnService() {
                 val previous = physicalNetworks.put(network, caps)
                 if (previous == null || previous.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) !=
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) networkEpoch++
+                // A temporary validation loss must not reset a Wi-Fi preparation budget.
+                if (previous?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true &&
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) wifiEpoch++
+                monitorWake.trySend(Unit)
             }
         }
         override fun onLost(network: Network) {
             synchronized(lifecycleLock) {
-                physicalNetworks.remove(network)
+                if (physicalNetworks.remove(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) wifiEpoch++
                 wifiGate.lost(network.toString())
                 VpnRuntimeSettings.setPausedWifi(this@SimpleVpnService, wifiGate.snapshot())
                 networkEpoch++
+                monitorWake.trySend(Unit)
             }
         }
     }
@@ -353,7 +377,7 @@ class SimpleVpnService : VpnService() {
         }
         if (automationJob?.isActive == true) return
         automationJob = serviceScope.launch {
-            while (isActive && !revoked) {
+            while (isActive && !revoked && nativeGate.permitsStart()) {
                 val now = SystemClock.elapsedRealtime()
                 activeRequest?.takeIf { it.managedDevice != null && !JustinAccount.access.value.permits(now) }
                     ?.let { reviewGrant(it, JustinAccount.access.value) }
@@ -376,8 +400,20 @@ class SimpleVpnService : VpnService() {
                     if (_serviceStatus.value == ConnectionStatus.DISCONNECTED && !stopping && !cleanupInProgress &&
                         preparingRequest?.isActive != true && now >= nextAttemptAt && hasPhysicalNetwork()) {
                         val wifi = !wantConnection && wifiReady()
-                        if (wifi || wantConnection && recovery.claim(now, VpnRuntimeSettings.load(this@SimpleVpnService).reconnect, systemRecovery()))
-                            RecoveryTicket(lifecycleGeneration, wifi, networkEpoch) else null
+                        if (wifi) {
+                            when (wifiPreparation.claim(now, wifiEpoch)) {
+                                WifiPreparationBudget.Claim.ALLOWED -> RecoveryTicket(lifecycleGeneration, true, networkEpoch)
+                                WifiPreparationBudget.Claim.EXHAUSTED -> {
+                                    wifiGate.pause(wifiNetworks())
+                                    VpnRuntimeSettings.setPausedWifi(this@SimpleVpnService, wifiGate.snapshot())
+                                    automationFailure(this@SimpleVpnService, "WIFI_PREPARATION_EXHAUSTED", false)
+                                    updateNotification("Wi-Fi auto-connect paused; connect manually or change networks")
+                                    null
+                                }
+                                WifiPreparationBudget.Claim.WAIT -> null
+                            }
+                        } else if (wantConnection && recovery.claim(now, VpnRuntimeSettings.load(this@SimpleVpnService).reconnect, systemRecovery()))
+                            RecoveryTicket(lifecycleGeneration, false, networkEpoch) else null
                     } else null
                 }
                 if (retry != null) {
@@ -429,9 +465,13 @@ class SimpleVpnService : VpnService() {
                 }
                 if (_serviceStatus.value == ConnectionStatus.CONNECTED && now - lastHealthAt >= 30_000L) {
                     lastHealthAt = now
-                    checkActiveTunnel()
+                    if (MonitorPolicy.checkHealth(VpnRuntimeSettings.load(this@SimpleVpnService).reconnect,
+                            systemRecovery(), hasPhysicalNetwork())) checkActiveTunnel()
+                    else synchronized(lifecycleLock) { healthWindow.reset() }
                 }
-                delay(1_000)
+                val wait = MonitorPolicy.interval(_serviceStatus.value, wantConnection,
+                    nextAttemptAt - SystemClock.elapsedRealtime())
+                withTimeoutOrNull(wait) { monitorWake.receive() }
             }
         }
     }
@@ -458,7 +498,7 @@ class SimpleVpnService : VpnService() {
         synchronized(lifecycleLock) {
             if (after != lifecycleGeneration || stopping || revoked || !wantConnection) return
             attemptEnded()
-            _serviceStatus.value = ConnectionStatus.DISCONNECTED
+            _serviceStatus.value = nativeGate.settledStatus(cleanupInProgress || processCleanupJob?.isCompleted == false)
         }
     }
 
@@ -467,7 +507,7 @@ class SimpleVpnService : VpnService() {
             options = VpnRuntimeSettings.load(this).options)
         val device = request.managedDevice
         val job = synchronized(lifecycleLock) {
-            if (stopping || _serviceStatus.value != ConnectionStatus.DISCONNECTED || preparingRequest?.isActive == true) return
+            if (!nativeGate.canStartController() || stopping || _serviceStatus.value != ConnectionStatus.DISCONNECTED || preparingRequest?.isActive == true) return
             if (!authorized(request)) {
                 endRecovery()
                 automationFailure(this, if (isCurrentMode(request)) "VERIFY_ACCOUNT" else "WIFI_RESELECT", false)
@@ -484,6 +524,7 @@ class SimpleVpnService : VpnService() {
             // must never launch competing preparation jobs for different subscriptions.
             activeRequest = request
             wantConnection = true
+            monitorWake.trySend(Unit)
             if (remember) {
                 recovery.beginInitial()
                 backoff.reset()
@@ -497,7 +538,7 @@ class SimpleVpnService : VpnService() {
                     managedAccessJob?.cancel()
                     managedAccessJob = if (request.target.sourceId == JUSTIN_SOURCE_ID) {
                         serviceScope.launch(Dispatchers.Main.immediate) {
-                            JustinAccount.access.collect { state ->
+                            JustinAccount.access.combine(ManagedFeedAuthority.changes) { state, _ -> state }.collect { state ->
                                 reviewGrant(request, state)
                             }
                         }
@@ -511,7 +552,7 @@ class SimpleVpnService : VpnService() {
                     }
                     processCleanupJob?.await()
                     synchronized(lifecycleLock) {
-                        if (stopping || !wantConnection || preparingRequest !== coroutineContext[Job]) return@launch
+                        if (!nativeGate.permitsStart() || stopping || !wantConnection || preparingRequest !== coroutineContext[Job]) return@launch
                         if (!authorized(request)) {
                             if (request.managedDevice != null) reviewGrant(request, JustinAccount.access.value)
                             else disconnectVpn(manual = false)
@@ -524,7 +565,7 @@ class SimpleVpnService : VpnService() {
                             if (!stopping && activeRequest === request && smartConnectJob?.isActive != true &&
                                 _serviceStatus.value == ConnectionStatus.CONNECTING) {
                                 attemptEnded()
-                                _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                                _serviceStatus.value = nativeGate.settledStatus(cleanupInProgress || processCleanupJob?.isCompleted == false)
                             }
                         }
                     } else {
@@ -534,7 +575,7 @@ class SimpleVpnService : VpnService() {
                         if (connectVpn(name, profile, request) < 0) synchronized(lifecycleLock) {
                             if (!stopping && activeRequest === request && _serviceStatus.value == ConnectionStatus.CONNECTING) {
                                 attemptEnded()
-                                _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                                _serviceStatus.value = nativeGate.settledStatus(cleanupInProgress || processCleanupJob?.isCompleted == false)
                             }
                         }
                     }
@@ -543,7 +584,13 @@ class SimpleVpnService : VpnService() {
                     if (!selectionSaved) {
                         automationFailure(this@SimpleVpnService, "STORAGE_ERROR", false)
                         // Never fall back to another subscription's old resume record after a failed save.
-                        withContext(Dispatchers.IO) { runCatching { VpnResumeStore(this@SimpleVpnService).clear() } }
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val store = VpnResumeStore(this@SimpleVpnService)
+                                if (request.target.sourceId == JUSTIN_SOURCE_ID) store.clearManagedBinding(request.binding)
+                                else store.clear()
+                            }
+                        }
                         synchronized(lifecycleLock) {
                             endRecovery()
                         }
@@ -551,7 +598,7 @@ class SimpleVpnService : VpnService() {
                     synchronized(lifecycleLock) {
                         if (!stopping && preparingRequest === coroutineContext[Job]) {
                             if (selectionSaved) attemptEnded() else finishIfIdle()
-                            _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                            _serviceStatus.value = nativeGate.settledStatus(cleanupInProgress || processCleanupJob?.isCompleted == false)
                         }
                     }
                 }
@@ -575,7 +622,7 @@ class SimpleVpnService : VpnService() {
     }
 
     private fun attemptEnded() = synchronized(lifecycleLock) {
-        if (stopping || revoked || !wantConnection) return@synchronized
+        if (!nativeGate.permitsStart() || stopping || revoked || !wantConnection) return@synchronized
         if (!recovery.waitForRetry(SystemClock.elapsedRealtime(), VpnRuntimeSettings.load(this).reconnect, systemRecovery())) {
             activeRequest?.let { request ->
                 _startFailure.value = StartFailure(request.target, request.smart, request.guided, "CONNECTION_UNVERIFIED", false)
@@ -593,6 +640,14 @@ class SimpleVpnService : VpnService() {
     }
 
     private fun finishIfIdle() {
+        if (!nativeGate.permitsStart()) {
+            updateNotification("VPN state unknown; force stop JustinVPN in Android settings")
+            return
+        }
+        if (nativeGate.pendingDestroy() != null) {
+            updateNotification("Disconnecting; awaiting native cleanup")
+            return
+        }
         if (!revoked && (wantConnection || VpnRuntimeSettings.load(this).autoWifi)) {
             updateNotification(if (wantConnection) "VPN unavailable; waiting to reconnect" else
                 "Wi-Fi auto-connect is waiting; open JustinVPN to manage")
@@ -609,7 +664,8 @@ class SimpleVpnService : VpnService() {
         publishSystemState()
         if (intent?.action != ACTION_DISCONNECT) {
             try {
-                startForegroundCompat(NOTIFICATION_ID, createNotification("Preparing VPN"))
+                startForegroundCompat(NOTIFICATION_ID, createNotification(if (nativeGate.pendingDestroy() != null)
+                    "Disconnecting; awaiting native cleanup" else "Preparing VPN"))
             } catch (_: RuntimeException) {
                 val pending = intent?.getStringExtra(EXTRA_CONNECTION_ID)?.let(pendingConnections::remove)
                 if (pending == null) automationFailure(this, "BACKGROUND_START_DENIED")
@@ -617,6 +673,38 @@ class SimpleVpnService : VpnService() {
                 if (_serviceStatus.value == ConnectionStatus.DISCONNECTED) stopSelfResult(startId)
                 return START_NOT_STICKY
             }
+        }
+        if (!nativeGate.permitsStart()) {
+            pendingConnections.evictAll()
+            VpnRuntimeSettings.setResumeRequested(this, false)
+            _serviceStatus.value = ConnectionStatus.NATIVE_FAILED
+            automationFailure(this, "NATIVE_STATE_UNKNOWN", false)
+            finishIfIdle()
+            return START_NOT_STICKY
+        }
+        val retiring = nativeGate.pendingDestroy()
+        if (retiring != null) {
+            // A replacement service may be created by Android while the old native worker
+            // owns its TUN. It cannot enter connect/stop pathways until retirement finishes.
+            pendingConnections.evictAll()
+            if (intent?.action == ACTION_DISCONNECT) VpnRuntimeSettings.setResumeRequested(this, false)
+            updateNotification("Disconnecting; awaiting native cleanup")
+            serviceScope.launch(Dispatchers.Main.immediate) {
+                retiring.completed.await()
+                synchronized(lifecycleLock) {
+                    if (runningService !== this@SimpleVpnService || stopping || latestStartId != startId) return@launch
+                    if (!nativeGate.permitsStart()) {
+                        finishIfIdle()
+                        return@launch
+                    }
+                }
+                // Restore only automation/system intents. An old user start is discarded.
+                when (intent?.action) {
+                    ACTION_AUTOMATION, null, VpnService.SERVICE_INTERFACE -> onStartCommand(intent, flags, startId)
+                    else -> finishIfIdle()
+                }
+            }
+            return START_NOT_STICKY
         }
         when (intent?.action) {
             ACTION_CONNECT, ACTION_SMART_CONNECT -> {
@@ -635,9 +723,12 @@ class SimpleVpnService : VpnService() {
             ACTION_AUTOMATION -> {
                 synchronized(lifecycleLock) {
                     wifiGate = WifiAutoConnectGate(VpnRuntimeSettings.pausedWifi(this))
+                    if (intent.getStringExtra(EXTRA_WIFI_REARM) == "explicit" && VpnRuntimeSettings.load(this).autoWifi)
+                        wifiPreparation.rearm()
                     if (_serviceStatus.value == ConnectionStatus.DISCONNECTED && !wantConnection) {
                         lifecycleGeneration++ // discard a Wi-Fi selection still being resolved
                         nextAttemptAt = 0L
+                        monitorWake.trySend(Unit)
                     }
                 }
                 if (_serviceStatus.value == ConnectionStatus.DISCONNECTED) finishIfIdle()
@@ -669,17 +760,17 @@ class SimpleVpnService : VpnService() {
         val profiles = request.profiles
         if (profiles.isEmpty()) {
             Log.e(TAG, "Smart Connect has no valid profiles")
-            _serviceStatus.value = ConnectionStatus.DISCONNECTED
+            _serviceStatus.value = nativeGate.settledStatus(cleanupInProgress || processCleanupJob?.isCompleted == false)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
 
         synchronized(lifecycleLock) {
-            if (stopping || !wantConnection || activeRequest !== request || cleanupInProgress || processCleanupJob?.isCompleted == false ||
+            if (!nativeGate.canStartController() || stopping || !wantConnection || activeRequest !== request || cleanupInProgress || processCleanupJob?.isCompleted == false ||
                 smartConnectJob?.isActive == true ||
                 reservedConnectGeneration != null || vpnJob?.isActive == true ||
-                coreController?.getIsRunning() == true) {
+                coreController != null) {
                 Log.w(TAG, "Smart Connect ignored because a VPN lifecycle is already active")
                 return
             }
@@ -763,7 +854,7 @@ class SimpleVpnService : VpnService() {
                         synchronized(lifecycleLock) {
                             !stopping &&
                                 generation == lifecycleGeneration &&
-                                coreController?.getIsRunning() == true
+                                coreController != null
                         }
 
                     if (connected) {
@@ -800,7 +891,7 @@ class SimpleVpnService : VpnService() {
                 synchronized(lifecycleLock) {
                     if (!stopping && activeRequest === request && wantConnection) {
                         attemptEnded()
-                        _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                        _serviceStatus.value = nativeGate.settledStatus(cleanupInProgress || processCleanupJob?.isCompleted == false)
                     }
                 }
             } catch (e: CancellationException) {
@@ -821,10 +912,10 @@ class SimpleVpnService : VpnService() {
     ): Long {
         val generation: Long
         synchronized(lifecycleLock) {
-            if (stopping || !wantConnection || activeRequest !== request || cleanupInProgress || processCleanupJob?.isCompleted == false ||
+            if (!nativeGate.canStartController() || stopping || !wantConnection || activeRequest !== request || cleanupInProgress || processCleanupJob?.isCompleted == false ||
                 reservedConnectGeneration != null ||
                 (attemptResult == null && smartConnectJob?.isActive == true) ||
-                vpnJob?.isActive == true || coreController?.getIsRunning() == true) {
+                vpnJob?.isActive == true || coreController != null) {
                 Log.d(TAG, "Connect request ignored: VPN/Xray lifecycle is already active")
                 attemptResult?.complete(false)
                 return -1L
@@ -841,6 +932,10 @@ class SimpleVpnService : VpnService() {
         // onStartCommand already entered foreground. Keep the system notification generic.
         updateNotification("Connecting VPN")
 
+        // The native startup callback can arrive from within startLoop(). Do not
+        // publish CONNECTED until the native start function has actually returned.
+        val startupReturned = CompletableDeferred<Unit>()
+        val signals = CoreSignals()
         val startupJob = serviceScope.launch(start = CoroutineStart.LAZY) {
             try {
                 if (!coreEnvInitialized) {
@@ -888,7 +983,10 @@ class SimpleVpnService : VpnService() {
                 synchronized(lifecycleLock) {
                     if (stopping || generation != lifecycleGeneration) {
                         Log.d(TAG, "Connect attempt became stale before TUN registration")
-                        establishedInterface.close()
+                        try { establishedInterface.close() } catch (_: Exception) {
+                            retainedNativeResources = null to establishedInterface
+                            quarantineNative()
+                        }
                         attemptResult?.complete(false)
                         return@launch
                     }
@@ -923,11 +1021,13 @@ class SimpleVpnService : VpnService() {
                         // A lazy job prevents cleanup from missing a just-created probe.
                         val probeJob = synchronized(lifecycleLock) {
                             if (stopping || cleanupInProgress ||
-                                generation != lifecycleGeneration || activeConnectivityProbe != null) {
+                                generation != lifecycleGeneration || activeConnectivityProbe != null || !signals.claimStartup()) {
                                 null
                             } else {
                                 serviceScope.launch(start = CoroutineStart.LAZY) {
+                                    startupReturned.await()
                                     runConnectivityProbe(
+                                        signals = signals,
                                         probe = connectivityProbe,
                                         profile = profile,
                                         serverName = serverName,
@@ -960,6 +1060,7 @@ class SimpleVpnService : VpnService() {
                         }
                     },
                     onShutdown = {
+                        synchronized(lifecycleLock) { signals.shutdown() }
                         Log.d(TAG, "Xray core shutdown callback received")
                         attemptResult?.complete(false)
                         serviceScope.launch shutdown@{
@@ -981,7 +1082,7 @@ class SimpleVpnService : VpnService() {
                             synchronized(lifecycleLock) {
                                 if (stopping || after != lifecycleGeneration) return@shutdown
                                 attemptEnded()
-                                _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                                _serviceStatus.value = nativeGate.settledStatus(cleanupInProgress || processCleanupJob?.isCompleted == false)
                             }
                         }
                     },
@@ -1031,12 +1132,7 @@ class SimpleVpnService : VpnService() {
 
                 if (!isCurrentGeneration) {
                     attemptResult?.complete(false)
-                    Log.w(TAG, "Xray startLoop() returned after its lifecycle generation became stale; stopping stale controller")
-                    try {
-                        controller.stopLoop()
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to stop stale Xray controller after startLoop(); reason=${SafeDiagnostics.failureReason(e)}")
-                    }
+                    Log.w(TAG, "Xray startLoop() returned after its lifecycle generation became stale; ordered cleanup owns shutdown")
                     return@launch
                 }
 
@@ -1046,6 +1142,7 @@ class SimpleVpnService : VpnService() {
                     )
                 }
 
+                startupReturned.complete(Unit)
                 Log.d(
                     TAG,
                     "Xray core is running"
@@ -1081,6 +1178,17 @@ class SimpleVpnService : VpnService() {
             vpnJob = startupJob
         }
         startupJob.start()
+        if (attemptResult == null) {
+            // Manual connection has no Smart Connect candidate watchdog. Bound the
+            // startup + remote verification even if onStartup is never delivered.
+            serviceScope.launch {
+                delay(NativeLifecycleGate.MANUAL_START_TIMEOUT_MS)
+                synchronized(lifecycleLock) {
+                    if (generation == lifecycleGeneration && !stopping &&
+                        _serviceStatus.value == ConnectionStatus.CONNECTING) finishFailedGeneration(generation)
+                }
+            }
+        }
         return generation
     }
 
@@ -1089,6 +1197,7 @@ class SimpleVpnService : VpnService() {
         else "reason=${SafeDiagnostics.failureReason(e)}"
 
     private suspend fun runConnectivityProbe(
+        signals: CoreSignals,
         probe: XrayConnectivityProbe,
         profile: VlessRealityProfile,
         serverName: String,
@@ -1102,14 +1211,11 @@ class SimpleVpnService : VpnService() {
         try {
             val requireBoth = target.sourceId != JUSTIN_SOURCE_ID || verifyFallback
             if (requireBoth) probe.checkBoth() else probe.checkPrimary()
-            val shouldConnect: Boolean
-            synchronized(lifecycleLock) {
-                shouldConnect = !stopping &&
-                    generation == lifecycleGeneration &&
-                    coreController?.getIsRunning() == true
+            val verifiedController = synchronized(lifecycleLock) {
+                coreController?.takeIf { !stopping && generation == lifecycleGeneration }
             }
-
-            if (!shouldConnect) {
+            // Do not call even native status getters under the watchdog/lifecycle lock.
+            if (verifiedController?.getIsRunning() != true) {
                 Log.d(TAG, "Ignoring stale Xray connectivity result")
                 attemptResult?.complete(false)
                 return
@@ -1117,7 +1223,8 @@ class SimpleVpnService : VpnService() {
 
             val connectedForGeneration = synchronized(lifecycleLock) {
                 if (!stopping && generation == lifecycleGeneration &&
-                    activeRequest?.let(::authorized) == true && coreController?.getIsRunning() == true) {
+                    signals.canPublish() && nativeGate.canStartController() &&
+                    activeRequest?.let(::authorized) == true && coreController === verifiedController) {
                     _connectedTarget.value = target
                     _connectedProfile.value = profile
                     _currentServerName.value = serverName
@@ -1179,13 +1286,24 @@ class SimpleVpnService : VpnService() {
             synchronized(lifecycleLock) {
                 if (stopping || after != lifecycleGeneration || !wantConnection) return@launch
                 attemptEnded()
-                _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                _serviceStatus.value = nativeGate.settledStatus(cleanupInProgress || processCleanupJob?.isCompleted == false)
             }
         }
     }
 
     private fun disconnectVpn(manual: Boolean = true, preserveIntent: Boolean = false) {
         val preparation = synchronized(lifecycleLock) {
+            if (!nativeGate.permitsStart()) {
+                automationFailure(this, "NATIVE_STATE_UNKNOWN", false)
+                return
+            }
+            if (nativeGate.pendingDestroy() != null) {
+                if (manual) {
+                    pendingConnections.evictAll()
+                    VpnRuntimeSettings.setResumeRequested(this, false)
+                }
+                return
+            }
             val resume = !manual && preserveIntent && !revoked && wantConnection &&
                 recovery.waitForRetry(SystemClock.elapsedRealtime(), VpnRuntimeSettings.load(this).reconnect, systemRecovery())
             activeRequest = null
@@ -1201,6 +1319,7 @@ class SimpleVpnService : VpnService() {
             stopping = true
             lifecycleGeneration += 1L
             _serviceStatus.value = ConnectionStatus.DISCONNECTING
+            updateNotification("Disconnecting; awaiting native cleanup")
             _connectedProfile.value = null
             _connectedTarget.value = null
             preparingRequest.also { preparingRequest = null }
@@ -1220,16 +1339,41 @@ class SimpleVpnService : VpnService() {
             finished?.await()
             withContext(Dispatchers.Main.immediate) {
                 synchronized(lifecycleLock) {
-                    if (!stopping || lifecycleGeneration != disconnectGeneration) {
+                    if (!nativeGate.permitsStart() || !stopping || lifecycleGeneration != disconnectGeneration) {
                         return@withContext
                     }
                     stopping = false
-                    _serviceStatus.value = ConnectionStatus.DISCONNECTED
+                    _serviceStatus.value = nativeGate.settledStatus(cleanupInProgress || processCleanupJob?.isCompleted == false)
                 }
                 // An ignored start request can still change the Android start ID.
                 finishIfIdle()
             }
         }
+    }
+
+    /** The watchdog is independent of the blocked native worker. It cannot safely
+     * kill it, so disable all process-local starts and expose an explicit unknown
+     * protection state. Only a genuine process restart can clear this latch.
+     */
+    private fun quarantineNative() {
+        synchronized(lifecycleLock) {
+            if (!nativeGate.quarantine()) return
+            stopping = true
+            pendingConnections.evictAll()
+            _connectedProfile.value = null
+            _connectedTarget.value = null
+            _serviceStatus.value = ConnectionStatus.NATIVE_FAILED
+            // Terminal state is already visible even if durable disarm cannot be saved.
+            if (!runCatching {
+                    endRecovery()
+                    VpnRuntimeSettings.persistNativeDisarm(this, wifiGate.snapshot())
+                }.getOrDefault(false)) {
+                Log.e(TAG, "Could not persist native failure disarm")
+            }
+            automationFailure(this, "NATIVE_STATE_UNKNOWN", false)
+        }
+        Log.e(TAG, "Native lifecycle could not be verified; process quarantined")
+        updateNotification("VPN state unknown; force stop JustinVPN in Android settings")
     }
 
     /**
@@ -1265,34 +1409,30 @@ class SimpleVpnService : VpnService() {
                 return null
             }
             cleanupInProgress = true
+            // A health failure or native shutdown must not leave the UI claiming protection.
+            if (_serviceStatus.value == ConnectionStatus.CONNECTED && nativeGate.permitsStart()) {
+                _serviceStatus.value = ConnectionStatus.DISCONNECTING
+                updateNotification("Disconnecting; awaiting native cleanup")
+            }
             coreController = null
             coreCallbackHandler = null
             vpnInterface = null
 
             cleanup = cleanupScope.async(start = CoroutineStart.LAZY) {
                 try {
-                    if (previousProbe?.isCompleted == false) {
-                        Log.d(TAG, "Cancelling in-flight HTTPS connectivity check")
+                    val released = OrderedTunnelShutdown.release(previousStartup, previousProbe,
+                        previousController?.let { controller -> { controller.getIsRunning() } },
+                        stop = { previousController?.stopLoop() },
+                        close = { previousInterface?.close() })
+                    if (!released) {
+                        retainedNativeResources = previousController to previousInterface
+                        quarantineNative()
                     }
-                    previousProbe?.cancel()
-                    // startLoop() still owns native resources until it returns.
-                    previousStartup?.join()
-                    previousProbe?.join()
-                    if (previousController != null) {
-                        try {
-                            if (previousController.getIsRunning()) {
-                                Log.d(TAG, "Stopping Xray core before closing Android TUN")
-                                previousController.stopLoop()
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Failed to stop Xray core cleanly; reason=${SafeDiagnostics.failureReason(e)}")
-                        }
-                    }
-                    try {
-                        previousInterface?.close()
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to close Android VPN TUN; reason=${SafeDiagnostics.failureReason(e)}")
-                    }
+                } catch (failure: Throwable) {
+                    // A linkage error or abnormal cleanup exit is not proof of shutdown.
+                    retainedNativeResources = previousController to previousInterface
+                    quarantineNative()
+                    Log.e(TAG, "Ordered native cleanup failed; reason=${SafeDiagnostics.failureReason(failure)}")
                 } finally {
                     synchronized(lifecycleLock) {
                         cleanupInProgress = false
@@ -1303,7 +1443,17 @@ class SimpleVpnService : VpnService() {
             cleanupJob = cleanup
             processCleanupJob = cleanup
         }
+        cleanup.invokeOnCompletion { error ->
+            if (error != null) quarantineNative()
+        }
         cleanup.start()
+        cleanupScope.launch {
+            // Waiting has a deadline, not the cleanup task itself. A late return
+            // may finish shutdown, but never rearm this process after quarantine.
+            if (!nativeGate.observeCleanup(cleanup)) synchronized(lifecycleLock) {
+                if (processCleanupJob === cleanup && !cleanup.isCompleted) quarantineNative()
+            }
+        }
         return cleanup
     }
 
@@ -1320,28 +1470,62 @@ class SimpleVpnService : VpnService() {
 
     override fun onDestroy() {
         Log.d(TAG, "Service destroyed")
-        if (runningService === this) { runningService = null; _waiting.value = false }
-        _systemVpnState.value = SystemVpnState()
         if (networkCallbackRegistered) {
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
         }
-        synchronized(lifecycleLock) {
+        // Keep ownership, generation invalidation and cleanup reservation atomic.
+        // Old service destruction may overlap Android creating/destroying a replacement.
+        val retirement = synchronized(lifecycleLock) {
             stopping = true
             lifecycleGeneration += 1L
+            val owner = runningService === this
+            if (owner) {
+                runningService = null
+                _waiting.value = false
+                _systemVpnState.value = SystemVpnState()
+            }
+            activeRequest = null
+            smartConnectJob?.cancel()
+            smartConnectJob = null
+            vpnJob?.cancel()
+            val ticket = if (owner) nativeGate.beginDestroy() else null
+            if (ticket != null) {
+                _serviceStatus.value = if (nativeGate.permitsStart()) ConnectionStatus.DISCONNECTING else ConnectionStatus.NATIVE_FAILED
+                _connectedProfile.value = null
+                _connectedTarget.value = null
+                ticket to cleanupVpnResources()
+            } else null
         }
-        activeRequest = null
-        smartConnectJob?.cancel()
-        smartConnectJob = null
-        vpnJob?.cancel()
-        val finished = cleanupVpnResources()
-        _connectedProfile.value = null
-        _connectedTarget.value = null
-        _serviceStatus.value = ConnectionStatus.DISCONNECTED
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         serviceScope.cancel()
-        // Cleanup can wait for native startup/stop, so finish off the main thread.
-        cleanupScope.launch {
-            finished?.await()
+        if (retirement != null) {
+            val (ticket, finished) = retirement
+            if (nativeGate.permitsStart()) updateNotification("Disconnecting; awaiting native cleanup")
+            // Android may remove its own foreground notification when destroying this
+            // service. The application cannot assert that native shutdown is complete.
+            // Keep the UI state truthful; only the ticket-owning cleanup can publish completion.
+            cleanupScope.launch {
+                finished?.join()
+                if (finished?.isCancelled == true) quarantineNative()
+                withContext(Dispatchers.Main.immediate) {
+                    val released = synchronized(lifecycleLock) {
+                        val status = nativeGate.finishDestroy(ticket, finished)
+                        if (status != null) {
+                            _serviceStatus.value = status
+                            if (runningService == null && status == ConnectionStatus.DISCONNECTED) {
+                                runCatching { (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIFICATION_ID) }
+                            }
+                        }
+                        status != null
+                    }
+                    // Release waiters only after publishing status. A Main.immediate
+                    // waiter may otherwise reenter onStartCommand before this transition.
+                    if (released) ticket.completed.complete(Unit)
+                }
+                cleanupScope.cancel()
+            }
+        } else {
+            // A replacement service with no core can be destroyed while the original
+            // cleanup is pending. Do not alter the original ticket or global state.
             cleanupScope.cancel()
         }
         Seq.setContext(applicationContext)
@@ -1412,12 +1596,12 @@ class SimpleVpnService : VpnService() {
     }
 
     private fun updateNotification(contentText: String) {
-        val manager =
-            getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.notify(NOTIFICATION_ID, createNotification(contentText))
-        } catch (_: SecurityException) {
-            Log.w(TAG, "Notification permission unavailable")
+        } catch (_: RuntimeException) {
+            // Notification failures cannot interrupt reservation of ordered native cleanup.
+            Log.w(TAG, "VPN notification unavailable")
         }
     }
 }
